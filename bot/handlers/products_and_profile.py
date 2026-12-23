@@ -33,7 +33,14 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
     await state.clear()
     user = await db.get_user(message.from_user.id)
     if not user:
-        await message.answer("هنوز احراز هویت نکرده‌اید. لطفاً دستور /start را ارسال کنید.")
+        await message.answer(
+            "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
+            "• <b>وضعیت احراز هویت:</b> ⚪️ انجام نشده\n"
+            "• <b>وضعیت کارت دات‌وان پی:</b> ⚪️ ثبت نشده\n"
+            "──────────────\n"
+            "💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>0.00 USDT</b>\n\n"
+            "برای ثبت احراز هویت و درخواست کارت، از منوی پایین گزینه <b>«💳 کارت دات‌وان پی»</b> را انتخاب کنید."
+        )
         return
 
     card_status_text = "✅ فعال / در صف ارسال" if user["card_status"] == "paid" else "⚪️ ثبت نشده"
