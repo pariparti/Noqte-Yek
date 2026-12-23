@@ -5,10 +5,12 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
 
 from bot.config import config
 from bot.database import db
+from bot.handlers.card import CARD_DESCRIPTION
 from bot.keyboards import (
     BTN_CANCEL,
     BTN_SKIP_POSTAL,
     cancel_kb,
+    card_intro_kb,
     confirm_registration_kb,
     main_menu_kb,
     phone_request_kb,
@@ -34,15 +36,10 @@ router = Router()
 @router.message(RegistrationStates.postal_code, F.text == BTN_CANCEL)
 async def cancel_registration(message: Message, state: FSMContext) -> None:
     await state.clear()
-    user = await db.get_user(message.from_user.id)
-    if user:
-        await message.answer("عملیات لغو شد.", reply_markup=main_menu_kb())
-    else:
-        await message.answer(
-            "فرآیند احراز هویت لغو شد.\n"
-            "هر زمان آماده بودید دستور /start را ارسال کنید.",
-            reply_markup=ReplyKeyboardRemove(),
-        )
+    await message.answer(
+        "فرآیند احراز هویت لغو شد. از منوی پایین می‌توانید بخش مورد نظرتان را انتخاب کنید:",
+        reply_markup=main_menu_kb(),
+    )
 
 
 @router.message(RegistrationStates.full_name)
@@ -160,10 +157,19 @@ async def process_postal_code(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(RegistrationStates.confirm, F.data == "reg_restart")
 async def restart_registration(callback: CallbackQuery, state: FSMContext) -> None:
+    prev_data = await state.get_data()
+    kyc_source = prev_data.get("kyc_source", "card")
+
     await callback.answer()
     await state.clear()
     await state.set_state(RegistrationStates.full_name)
+    await state.update_data(kyc_source=kyc_source)
+
     if callback.message:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         await callback.message.answer(
             "<b>مرحله ۱ از ۵</b>\nلطفاً <b>نام و نام خانوادگی</b> خود را وارد کنید:",
             reply_markup=cancel_kb(),
@@ -174,9 +180,12 @@ async def restart_registration(callback: CallbackQuery, state: FSMContext) -> No
 async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     data = await state.get_data()
     if "full_name" not in data:
-        await callback.answer("نشست منقضی شده است. لطفاً /start بزنید.", show_alert=True)
+        await callback.answer("این فرم قبلاً ثبت یا منقضی شده است.", show_alert=True)
         await state.clear()
         return
+
+    # پاک‌سازی فوری State برای جلوگیری از ثبت تکراری هنگام دوبار کلیک سریع
+    await state.clear()
 
     await db.upsert_user(
         user_id=callback.from_user.id,
@@ -187,30 +196,49 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
         address=data["address"],
         postal_code=data.get("postal_code"),
     )
-    await state.clear()
-    await callback.answer("احراز هویت شما با موفقیت انجام شد!")
+    await callback.answer("احراز هویت شما با موفقیت ثبت شد!")
 
     if callback.message:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         await callback.message.answer(
-            "✅ <b>ثبت‌نام و احراز هویت شما تکمیل شد.</b>\n\n"
-            "از منوی زیر محصول مورد نظر خود را انتخاب کنید:",
+            "✅ <b>احراز هویت شما با موفقیت انجام و ذخیره شد.</b>",
             reply_markup=main_menu_kb(),
         )
+        if data.get("kyc_source") == "card":
+            await callback.message.answer(
+                CARD_DESCRIPTION,
+                reply_markup=card_intro_kb(already_paid=False),
+            )
 
-    # اطلاع‌رسانی به ادمین‌ها
-    admin_text = (
-        "🆕 <b>ثبت‌نام کاربر جدید در DotOne</b>\n\n"
-        f"• <b>نام:</b> {esc(data['full_name'])}\n"
-        f"• <b>یوزرنیم:</b> @{esc(callback.from_user.username) if callback.from_user.username else 'ندارد'}\n"
+    # ذخیره مرتب پرونده احراز هویت در کانال خصوصی اطلاعات
+    username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
+    kyc_log = (
+        "🗂 <b>پرونده احراز هویت کاربر — DotOne</b>\n"
+        f"#احراز_هویت  #کاربر_{callback.from_user.id}\n"
+        "──────────────\n"
+        f"• <b>نام و نام خانوادگی:</b> {esc(data['full_name'])}\n"
+        f"• <b>یوزرنیم:</b> {username_str}\n"
         f"• <b>آیدی عددی:</b> <code>{callback.from_user.id}</code>\n"
-        f"• <b>موبایل:</b> <code>{esc(data['phone'])}</code>\n"
+        f"• <b>شماره همراه:</b> <code>{esc(data['phone'])}</code>\n"
         f"• <b>کد ملی:</b> <code>{esc(data['national_id'])}</code>\n"
-        f"• <b>آدرس:</b> {esc(data['address'])}\n"
+        f"• <b>آدرس منزل:</b> {esc(data['address'])}\n"
         f"• <b>کد پستی:</b> {esc(data.get('postal_code')) or 'ثبت نشده'}"
     )
-    for admin_id in config.admin_ids:
+
+    sent_to_channel = False
+    if config.data_channel_id:
         try:
-            await bot.send_message(admin_id, admin_text)
+            await bot.send_message(config.data_channel_id, kyc_log)
+            sent_to_channel = True
         except Exception as exc:
-            logger.warning("ارسال پیام به ادمین %s ناموفق بود: %s", admin_id, exc)
+            logger.error("ارسال پرونده احراز هویت به کانال اطلاعات (%s) ناموفق بود: %s", config.data_channel_id, exc)
+
+    if not sent_to_channel:
+        for admin_id in config.admin_ids:
+            try:
+                await bot.send_message(admin_id, kyc_log)
+            except Exception as exc:
+                logger.warning("ارسال پرونده احراز به ادمین %s ناموفق بود: %s", admin_id, exc)
