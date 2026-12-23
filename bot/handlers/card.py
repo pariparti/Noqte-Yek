@@ -9,13 +9,14 @@ from bot.keyboards import (
     BTN_CARD,
     MAIN_MENU_BUTTONS,
     NETWORK_LABELS,
+    cancel_kb,
     card_intro_kb,
     main_menu_kb,
     network_select_kb,
     payment_wait_kb,
 )
 from bot.services.blockchain import verify_usdt_transaction
-from bot.states import CardPaymentStates
+from bot.states import CardPaymentStates, RegistrationStates
 from bot.utils import esc, extract_tx_hash
 
 logger = logging.getLogger(__name__)
@@ -36,8 +37,17 @@ CARD_DESCRIPTION = (
 async def show_card_info(message: Message, state: FSMContext) -> None:
     await state.clear()
     user = await db.get_user(message.from_user.id)
+
     if not user:
-        await message.answer("ابتدا باید احراز هویت خود را تکمیل کنید. لطفاً /start را ارسال نمایید.")
+        await state.set_state(RegistrationStates.full_name)
+        await state.update_data(kyc_source="card")
+        await message.answer(
+            "<b>احراز هویت برای دریافت کارت دات‌وان پی</b>\n\n"
+            "برای ثبت سفارش کارت، ابتدا باید یک‌بار اطلاعات احراز هویت خود را تکمیل کنید (کمتر از ۱ دقیقه).\n\n"
+            "<b>مرحله ۱ از ۵</b>\n"
+            "لطفاً <b>نام و نام خانوادگی</b> خود را به صورت کامل وارد کنید:",
+            reply_markup=cancel_kb(),
+        )
         return
 
     await message.answer(
@@ -61,6 +71,11 @@ async def cb_card_back(callback: CallbackQuery, state: FSMContext) -> None:
 @router.callback_query(F.data == "card_order")
 async def cb_card_order(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
+    user = await db.get_user(callback.from_user.id)
+    if not user:
+        await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
+        return
+
     available = list(config.wallets.keys())
     if not available:
         await callback.answer("کیف پول‌های واریز هنوز تنظیم نشده‌اند.", show_alert=True)
@@ -78,6 +93,11 @@ async def cb_card_order(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("net:"))
 async def cb_select_network(callback: CallbackQuery, state: FSMContext) -> None:
+    user = await db.get_user(callback.from_user.id)
+    if not user:
+        await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
+        return
+
     network = callback.data.split(":", 1)[1]
     wallet = config.wallets.get(network)
     if not wallet:
@@ -117,7 +137,6 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
         await message.answer("لطفاً شناسه تراکنش (TXID) را به صورت متن ارسال کنید.")
         return
 
-    # اگر کاربر در حین انتظار TXID یکی از دکمه‌های منوی اصلی را زد
     if message.text in MAIN_MENU_BUTTONS:
         await state.clear()
         await message.answer(
@@ -174,22 +193,40 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
         "سفارش صدور و ارسال کارت <b>Dot-One Pay</b> شما ثبت شد و همکاران ما جهت هماهنگی ارسال با شما در ارتباط خواهند بود."
     )
 
-    # ارسال گزارش فوری برای ادمین جهت صدور و ارسال کارت
     if user:
-        admin_text = (
-            "💰 <b>پرداخت تاییدشده جدید — کارت Dot-One Pay</b>\n\n"
-            f"• <b>مشتری:</b> {esc(user['full_name'])}\n"
-            f"• <b>موبایل:</b> <code>{esc(user['phone'])}</code>\n"
+        username_str = f"@{esc(user['username'])}" if user.get("username") else "ندارد"
+        order_log = (
+            "💰 <b>ثبت خرید جدید — کارت Dot-One Pay</b>\n"
+            f"#خرید_کارت  #کاربر_{user['user_id']}\n"
+            "──────────────\n"
+            "<b>👤 مشخصات خریدار:</b>\n"
+            f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
+            f"• <b>یوزرنیم:</b> {username_str}\n"
+            f"• <b>آیدی عددی:</b> <code>{user['user_id']}</code>\n"
+            f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
             f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
-            f"• <b>آدرس:</b> {esc(user['address'])}\n"
+            f"• <b>آدرس منزل:</b> {esc(user['address'])}\n"
             f"• <b>کد پستی:</b> {esc(user['postal_code']) or 'ثبت نشده'}\n"
             "──────────────\n"
-            f"• <b>مبلغ:</b> {result.amount:.2f} USDT\n"
+            "<b>💳 اطلاعات تراکنش تاییدشده:</b>\n"
+            f"• <b>محصول:</b> کارت بانکی دات‌وان پی\n"
+            f"• <b>مبلغ واریزی:</b> <code>{result.amount:.2f}</code> USDT\n"
             f"• <b>شبکه:</b> {esc(network)}\n"
             f"• <b>TXID:</b> <code>{esc(tx_hash)}</code>"
         )
-        for admin_id in config.admin_ids:
+
+        sent_to_channel = False
+        if config.orders_channel_id:
             try:
-                await bot.send_message(admin_id, admin_text)
+                await bot.send_message(config.orders_channel_id, order_log)
+                sent_to_channel = True
             except Exception as exc:
-                logger.warning("ارسال گزارش پرداخت به ادمین %s ناموفق بود: %s", admin_id, exc)
+                logger.error("ارسال گزارش خرید به کانال اطلاعات (%s) ناموفق بود: %s", config.orders_channel_id, exc)
+
+        # در صورت عدم تنظیم یا خطا در کانال اطلاعات، به ادمین‌ها ارسال شود تا هیچ خریدی گم نشود
+        if not sent_to_channel:
+            for admin_id in config.admin_ids:
+                try:
+                    await bot.send_message(admin_id, order_log)
+                except Exception as exc:
+                    logger.warning("ارسال گزارش خرید به ادمین %s ناموفق بود: %s", admin_id, exc)
