@@ -15,12 +15,23 @@ def _parse_admin_ids(raw: str) -> set[int]:
     return result
 
 
+def _parse_chat_id(raw: str) -> int | str:
+    val = raw.strip()
+    if not val:
+        return ""
+    if (val.startswith("-") and val[1:].isdigit()) or val.isdigit():
+        return int(val)
+    return val
+
+
 @dataclass(frozen=True)
 class Config:
     bot_token: str
     admin_ids: set[int]
-    required_channel_id: str
+    required_channel_id: int | str
     required_channel_url: str
+    data_channel_id: int | str
+    orders_channel_id: int | str
     support_username: str
     wallets: dict[str, str]
     trongrid_api_key: str
@@ -44,11 +55,16 @@ def load_config() -> Config:
         if addr:
             wallets[net] = addr
 
+    data_channel_id = _parse_chat_id(os.getenv("DATA_CHANNEL_ID", ""))
+    orders_channel_id = _parse_chat_id(os.getenv("ORDERS_CHANNEL_ID", "")) or data_channel_id
+
     return Config(
         bot_token=token,
         admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
-        required_channel_id=os.getenv("REQUIRED_CHANNEL_ID", "").strip(),
+        required_channel_id=_parse_chat_id(os.getenv("REQUIRED_CHANNEL_ID", "")),
         required_channel_url=os.getenv("REQUIRED_CHANNEL_URL", "").strip(),
+        data_channel_id=data_channel_id,
+        orders_channel_id=orders_channel_id,
         support_username=os.getenv("SUPPORT_USERNAME", "@DotOneSupport").strip(),
         wallets=wallets,
         trongrid_api_key=os.getenv("TRONGRID_API_KEY", "").strip(),
