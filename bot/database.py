@@ -1,0 +1,145 @@
+from datetime import datetime, timezone
+import aiosqlite
+from bot.config import config
+
+
+class Database:
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+
+    async def init(self) -> None:
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA journal_mode=WAL;")
+            await conn.execute("PRAGMA foreign_keys=ON;")
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    national_id TEXT NOT NULL,
+                    address TEXT NOT NULL,
+                    postal_code TEXT,
+                    doto_usdt_balance REAL NOT NULL DEFAULT 0.0,
+                    card_status TEXT NOT NULL DEFAULT 'none',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            await conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tx_hash TEXT NOT NULL UNIQUE,
+                    user_id INTEGER NOT NULL,
+                    network TEXT NOT NULL,
+                    amount_usdt REAL NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(user_id)
+                )
+                """
+            )
+            await conn.commit()
+
+    async def get_user(self, user_id: int) -> dict | None:
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT * FROM users WHERE user_id = ?", (user_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                return dict(row) if row else None
+
+    async def upsert_user(
+        self,
+        user_id: int,
+        username: str | None,
+        full_name: str,
+        phone: str,
+        national_id: str,
+        address: str,
+        postal_code: str | None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, username, full_name, phone, national_id,
+                    address, postal_code, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    full_name = excluded.full_name,
+                    phone = excluded.phone,
+                    national_id = excluded.national_id,
+                    address = excluded.address,
+                    postal_code = excluded.postal_code
+                """,
+                (user_id, username, full_name, phone, national_id, address, postal_code, now),
+            )
+            await conn.commit()
+
+    async def is_tx_used(self, tx_hash: str) -> bool:
+        async with aiosqlite.connect(self.db_path) as conn:
+            async with conn.execute(
+                "SELECT 1 FROM transactions WHERE tx_hash = ?", (tx_hash.lower(),)
+            ) as cursor:
+                return (await cursor.fetchone()) is not None
+
+    async def record_verified_payment(
+        self,
+        user_id: int,
+        tx_hash: str,
+        network: str,
+        amount_usdt: float,
+    ) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        async with aiosqlite.connect(self.db_path) as conn:
+            try:
+                await conn.execute("BEGIN IMMEDIATE")
+                await conn.execute(
+                    """
+                    INSERT INTO transactions (tx_hash, user_id, network, amount_usdt, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (tx_hash.lower(), user_id, network, amount_usdt, now),
+                )
+                await conn.execute(
+                    """
+                    UPDATE users
+                    SET doto_usdt_balance = doto_usdt_balance + ?,
+                        card_status = 'paid'
+                    WHERE user_id = ?
+                    """,
+                    (amount_usdt, user_id),
+                )
+                await conn.commit()
+                return True
+            except aiosqlite.IntegrityError:
+                await conn.rollback()
+                return False
+
+    async def get_stats(self) -> dict:
+        async with aiosqlite.connect(self.db_path) as conn:
+            async with conn.execute("SELECT COUNT(*) FROM users") as c1:
+                total_users = (await c1.fetchone())[0]
+            async with conn.execute(
+                "SELECT COUNT(*) FROM users WHERE card_status = 'paid'"
+            ) as c2:
+                paid_cards = (await c2.fetchone())[0]
+            async with conn.execute(
+                "SELECT COALESCE(SUM(amount_usdt), 0) FROM transactions"
+            ) as c3:
+                total_usdt = (await c3.fetchone())[0]
+
+        return {
+            "total_users": total_users,
+            "paid_cards": paid_cards,
+            "total_usdt": round(float(total_usdt), 2),
+        }
+
+
+db = Database(config.db_path)
