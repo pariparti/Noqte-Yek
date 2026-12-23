@@ -1,0 +1,60 @@
+from aiogram import F, Router
+from aiogram.fsm.context import FSMContext
+from aiogram.types import Message
+
+from bot.config import config
+from bot.database import db
+from bot.keyboards import BTN_MINER, BTN_PROFILE, BTN_SIM, BTN_SUPPORT
+from bot.utils import esc
+
+router = Router()
+
+
+@router.message(F.text == BTN_SIM)
+async def handle_sim_coming_soon(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "<b>📱 سیم‌کارت دات‌وان</b>\n\n"
+        "این بخش در حال توسعه است و <b>به‌زودی</b> در دسترس قرار خواهد گرفت."
+    )
+
+
+@router.message(F.text == BTN_MINER)
+async def handle_miner_coming_soon(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "<b>⛏️ ماینر دات‌وان</b>\n\n"
+        "این بخش در حال توسعه است و <b>به‌زودی</b> در دسترس قرار خواهد گرفت."
+    )
+
+
+@router.message(F.text == BTN_PROFILE)
+async def handle_profile(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    user = await db.get_user(message.from_user.id)
+    if not user:
+        await message.answer("هنوز احراز هویت نکرده‌اید. لطفاً دستور /start را ارسال کنید.")
+        return
+
+    card_status_text = "✅ فعال / در صف ارسال" if user["card_status"] == "paid" else "⚪️ ثبت نشده"
+    balance = float(user["doto_usdt_balance"])
+
+    await message.answer(
+        "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
+        f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
+        f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
+        f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
+        f"• <b>وضعیت کارت دات‌وان پی:</b> {card_status_text}\n"
+        "──────────────\n"
+        f"💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>{balance:.2f} USDT</b>"
+    )
+
+
+@router.message(F.text == BTN_SUPPORT)
+async def handle_support(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(
+        "<b>💬 پشتیبانی رسمی DotOne</b>\n\n"
+        f"برای پیگیری سفارش‌ها یا طرح سوال، با پشتیبانی در ارتباط باشید:\n"
+        f"👉 {esc(config.support_username)}"
+    )
