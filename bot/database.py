@@ -7,8 +7,11 @@ class Database:
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
 
+    def _connect(self):
+        return aiosqlite.connect(self.db_path, timeout=15)
+
     async def init(self) -> None:
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             await conn.execute("PRAGMA journal_mode=WAL;")
             await conn.execute("PRAGMA foreign_keys=ON;")
             await conn.execute(
@@ -43,7 +46,7 @@ class Database:
             await conn.commit()
 
     async def get_user(self, user_id: int) -> dict | None:
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             conn.row_factory = aiosqlite.Row
             async with conn.execute(
                 "SELECT * FROM users WHERE user_id = ?", (user_id,)
@@ -62,7 +65,7 @@ class Database:
         postal_code: str | None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             await conn.execute(
                 """
                 INSERT INTO users (
@@ -83,7 +86,7 @@ class Database:
             await conn.commit()
 
     async def is_tx_used(self, tx_hash: str) -> bool:
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             async with conn.execute(
                 "SELECT 1 FROM transactions WHERE tx_hash = ?", (tx_hash.lower(),)
             ) as cursor:
@@ -97,8 +100,9 @@ class Database:
         amount_usdt: float,
     ) -> bool:
         now = datetime.now(timezone.utc).isoformat()
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             try:
+                await conn.execute("PRAGMA foreign_keys=ON;")
                 await conn.execute("BEGIN IMMEDIATE")
                 await conn.execute(
                     """
@@ -123,7 +127,7 @@ class Database:
                 return False
 
     async def get_stats(self) -> dict:
-        async with aiosqlite.connect(self.db_path) as conn:
+        async with self._connect() as conn:
             async with conn.execute("SELECT COUNT(*) FROM users") as c1:
                 total_users = (await c1.fetchone())[0]
             async with conn.execute(

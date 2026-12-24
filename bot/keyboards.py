@@ -5,6 +5,8 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
+from bot.config import config
+
 BTN_CARD = "💳 کارت دات‌وان پی"
 BTN_SIM = "📱 سیم‌کارت دات‌وان"
 BTN_MINER = "⛏️ ماینر دات‌وان"
@@ -81,7 +83,12 @@ def confirm_registration_kb() -> InlineKeyboardMarkup:
 
 
 def card_intro_kb(already_paid: bool) -> InlineKeyboardMarkup:
-    btn_text = "➕ شارژ مجدد / ثبت سفارش جدید (100 USDT)" if already_paid else "💳 درخواست و فعال‌سازی کارت (100 USDT)"
+    amount = config.required_usdt
+    btn_text = (
+        f"➕ شارژ مجدد / ثبت سفارش جدید ({amount} USDT)"
+        if already_paid
+        else f"💳 درخواست و فعال‌سازی کارت ({amount} USDT)"
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=btn_text, callback_data="card_order")],

@@ -25,12 +25,10 @@ async def main() -> None:
     )
     dp = Dispatcher(storage=MemoryStorage())
 
-    # فعال‌سازی میدل‌ور عضویت اجباری روی تمام پیام‌ها و دکمه‌های شیشه‌ای
     force_join = ForceJoinMiddleware()
     dp.message.outer_middleware(force_join)
     dp.callback_query.outer_middleware(force_join)
 
-    # ترتیب ثبت روترها (مهم برای اولویت /start و مراحل FSM)
     dp.include_router(admin.router)
     dp.include_router(start.router)
     dp.include_router(registration.router)
@@ -38,7 +36,13 @@ async def main() -> None:
     dp.include_router(products_and_profile.router)
 
     await bot.delete_webhook(drop_pending_updates=True)
-    logging.info("DotOneSell_Bot started successfully.")
+    logging.info(
+        "DotOneSell_Bot started | ForceJoin=%s | DataChannel=%s | Wallets=%s | RequiredUSDT=%s",
+        bool(config.required_channel_id),
+        bool(config.data_channel_id),
+        list(config.wallets.keys()),
+        config.required_usdt,
+    )
     await dp.start_polling(bot)
 
 

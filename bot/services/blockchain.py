@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from decimal import Decimal
 import time
@@ -16,11 +17,12 @@ USDT_CONTRACTS = {
 EVM_RPCS = {
     "BEP20": [
         "https://bsc-dataseed.binance.org/",
+        "https://bsc-rpc.publicnode.com",
         "https://bsc-dataseed1.defibit.io/",
     ],
     "POLYGON": [
+        "https://polygon-bor-rpc.publicnode.com",
         "https://polygon-rpc.com/",
-        "https://rpc.ankr.com/polygon",
     ],
 }
 
@@ -57,7 +59,6 @@ async def _verify_trc20(wallet: str, tx_hash: str) -> VerificationResult:
 
     try:
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            # ۱) بررسی در تراکنش‌های تاییدشده نهایی (Confirmed)
             params = {
                 "only_confirmed": "true",
                 "only_to": "true",
@@ -77,8 +78,12 @@ async def _verify_trc20(wallet: str, tx_hash: str) -> VerificationResult:
                 if item.get("to") != wallet or item.get("type") != "Transfer":
                     continue
 
+                raw_value = item.get("value")
+                if raw_value is None:
+                    continue
+
                 decimals = int(item.get("token_info", {}).get("decimals", default_decimals))
-                amount = Decimal(item["value"]) / (Decimal(10) ** decimals)
+                amount = Decimal(str(raw_value)) / (Decimal(10) ** decimals)
                 tx_ts_sec = int(item.get("block_timestamp", 0)) / 1000
 
                 if time.time() - tx_ts_sec > config.tx_max_age_hours * 3600:
@@ -95,7 +100,6 @@ async def _verify_trc20(wallet: str, tx_hash: str) -> VerificationResult:
 
                 return VerificationResult(True, amount, "تراکنش با موفقیت تایید شد.")
 
-            # ۲) بررسی اینکه آیا تراکنش ثبت شده اما هنوز Confirmed نشده است
             params["only_confirmed"] = "false"
             async with session.get(url, params=params) as resp2:
                 if resp2.status == 200:
@@ -109,9 +113,9 @@ async def _verify_trc20(wallet: str, tx_hash: str) -> VerificationResult:
                                 "لطفاً حدود ۱ دقیقه صبر کرده و دوباره کد تراکنش را ارسال کنید.",
                             )
 
-    except aiohttp.ClientError:
+    except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, ValueError):
         return VerificationResult(
-            False, Decimal("0"), "اتصال به سرور استعلام شبکه Tron برقرار نشد. مجدداً تلاش کنید."
+            False, Decimal("0"), "اتصال به سرور استعلام شبکه Tron برقرار نشد یا زمان پاسخ‌دهی به پایان رسید. مجدداً تلاش کنید."
         )
 
     return VerificationResult(
@@ -128,9 +132,9 @@ async def _rpc_call(session: aiohttp.ClientSession, urls: list[str], method: str
             async with session.post(rpc_url, json=body) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    if "result" in data:
+                    if isinstance(data, dict) and "result" in data:
                         return data
-        except aiohttp.ClientError:
+        except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, ValueError):
             continue
     return None
 
@@ -173,7 +177,8 @@ async def _verify_evm(network: str, wallet: str, tx_hash: str) -> VerificationRe
             if to_addr != target_wallet:
                 continue
 
-            raw_val = int(log.get("data", "0x0"), 16)
+            raw_hex = log.get("data") or "0x0"
+            raw_val = int(raw_hex, 16) if raw_hex != "0x" else 0
             total_amount += Decimal(raw_val) / (Decimal(10) ** decimals)
 
         if total_amount <= 0:
@@ -183,16 +188,17 @@ async def _verify_evm(network: str, wallet: str, tx_hash: str) -> VerificationRe
                 "در این تراکنش هیچ واریز USDT رسمی به کیف پول DotOne ثبت نشده است.",
             )
 
-        # بررسی زمان بلاک برای جلوگیری از ثبت تراکنش‌های قدیمی
-        block_resp = await _rpc_call(
-            session, rpcs, "eth_getBlockByNumber", [receipt["blockNumber"], False]
-        )
-        if block_resp and block_resp.get("result"):
-            block_ts = int(block_resp["result"]["timestamp"], 16)
-            if time.time() - block_ts > config.tx_max_age_hours * 3600:
-                return VerificationResult(
-                    False, total_amount, "این تراکنش قدیمی است و قابل ثبت نیست."
-                )
+        block_number = receipt.get("blockNumber")
+        if block_number:
+            block_resp = await _rpc_call(
+                session, rpcs, "eth_getBlockByNumber", [block_number, False]
+            )
+            if block_resp and block_resp.get("result"):
+                block_ts = int(block_resp["result"]["timestamp"], 16)
+                if time.time() - block_ts > config.tx_max_age_hours * 3600:
+                    return VerificationResult(
+                        False, total_amount, "این تراکنش قدیمی است و قابل ثبت نیست."
+                    )
 
         if total_amount < config.required_usdt:
             return VerificationResult(

@@ -6,6 +6,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _env_str(key: str, default: str = "") -> str:
+    val = os.getenv(key)
+    if val is None or not val.strip():
+        return default
+    return val.strip()
+
+
 def _parse_admin_ids(raw: str) -> set[int]:
     result: set[int] = set()
     for part in raw.split(","):
@@ -41,7 +48,7 @@ class Config:
 
 
 def load_config() -> Config:
-    token = os.getenv("BOT_TOKEN", "").strip()
+    token = _env_str("BOT_TOKEN")
     if not token:
         raise ValueError("متغیر BOT_TOKEN در فایل .env تنظیم نشده است.")
 
@@ -51,26 +58,26 @@ def load_config() -> Config:
         ("BEP20", "WALLET_BEP20"),
         ("POLYGON", "WALLET_POLYGON"),
     ):
-        addr = os.getenv(env_key, "").strip()
+        addr = _env_str(env_key)
         if addr:
             wallets[net] = addr
 
-    data_channel_id = _parse_chat_id(os.getenv("DATA_CHANNEL_ID", ""))
-    orders_channel_id = _parse_chat_id(os.getenv("ORDERS_CHANNEL_ID", "")) or data_channel_id
+    data_channel_id = _parse_chat_id(_env_str("DATA_CHANNEL_ID"))
+    orders_channel_id = _parse_chat_id(_env_str("ORDERS_CHANNEL_ID")) or data_channel_id
 
     return Config(
         bot_token=token,
-        admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
-        required_channel_id=_parse_chat_id(os.getenv("REQUIRED_CHANNEL_ID", "")),
-        required_channel_url=os.getenv("REQUIRED_CHANNEL_URL", "").strip(),
+        admin_ids=_parse_admin_ids(_env_str("ADMIN_IDS")),
+        required_channel_id=_parse_chat_id(_env_str("REQUIRED_CHANNEL_ID")),
+        required_channel_url=_env_str("REQUIRED_CHANNEL_URL"),
         data_channel_id=data_channel_id,
         orders_channel_id=orders_channel_id,
-        support_username=os.getenv("SUPPORT_USERNAME", "@DotOneSupport").strip(),
+        support_username=_env_str("SUPPORT_USERNAME", "@DotOneSupport"),
         wallets=wallets,
-        trongrid_api_key=os.getenv("TRONGRID_API_KEY", "").strip(),
-        required_usdt=Decimal(os.getenv("REQUIRED_USDT", "100")),
-        tx_max_age_hours=int(os.getenv("TX_MAX_AGE_HOURS", "24")),
-        db_path=os.getenv("DB_PATH", "dotone.db").strip(),
+        trongrid_api_key=_env_str("TRONGRID_API_KEY"),
+        required_usdt=Decimal(_env_str("REQUIRED_USDT", "100")),
+        tx_max_age_hours=int(_env_str("TX_MAX_AGE_HOURS", "24")),
+        db_path=_env_str("DB_PATH", "dotone.db"),
     )
 
 

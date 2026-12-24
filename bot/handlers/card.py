@@ -1,5 +1,6 @@
 import logging
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
@@ -29,8 +30,16 @@ CARD_DESCRIPTION = (
     "<i>«دوتو استخراج کنید، ریال خرج کنید.»</i>\n\n"
     "📌 <b>شرایط دریافت و شارژ کارت:</b>\n"
     f"برای دریافت کارت، مبلغ <b>{config.required_usdt} تتر (USDT)</b> به عنوان شارژ اولیه واریز می‌شود. "
-    "<b>تمام مبلغ ۱۰۰ تتر پرداختی شما بلافاصله در قالب ارز دوتو (DOTO) در کارت شما شارژ خواهد شد.</b>"
+    f"<b>تمام مبلغ {config.required_usdt} تتر پرداختی شما بلافاصله در قالب ارز دوتو (DOTO) در کارت شما شارژ خواهد شد.</b>"
 )
+
+
+async def _safe_edit(message: Message, text: str, reply_markup=None) -> None:
+    try:
+        await message.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
 
 
 @router.message(F.text == BTN_CARD)
@@ -61,8 +70,9 @@ async def cb_card_back(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.answer()
     user = await db.get_user(callback.from_user.id)
-    if callback.message and user:
-        await callback.message.edit_text(
+    if isinstance(callback.message, Message) and user:
+        await _safe_edit(
+            callback.message,
             CARD_DESCRIPTION,
             reply_markup=card_intro_kb(already_paid=user["card_status"] == "paid"),
         )
@@ -82,8 +92,9 @@ async def cb_card_order(callback: CallbackQuery, state: FSMContext) -> None:
         return
 
     await callback.answer()
-    if callback.message:
-        await callback.message.edit_text(
+    if isinstance(callback.message, Message):
+        await _safe_edit(
+            callback.message,
             "<b>انتخاب شبکه واریز تتر (USDT)</b>\n\n"
             f"مبلغ قابل واریز: <b>{config.required_usdt} USDT</b>\n"
             "لطفاً شبکه‌ای که قصد انتقال تتر از طریق آن را دارید انتخاب کنید:",
@@ -119,16 +130,19 @@ async def cb_select_network(callback: CallbackQuery, state: FSMContext) -> None:
         f"<b>{config.required_usdt} USDT</b> به کیف پول بنشیند.\n"
         "۲) پس از واریز، <b>کد پیگیری تراکنش (TXID / Hash)</b> یا لینک تراکنش را همین‌جا ارسال کنید تا سیستم به‌صورت خودکار آن را تایید کند."
     )
-    if callback.message:
-        await callback.message.edit_text(text, reply_markup=payment_wait_kb())
+    if isinstance(callback.message, Message):
+        await _safe_edit(callback.message, text, reply_markup=payment_wait_kb())
 
 
 @router.callback_query(F.data == "card_cancel")
 async def cb_card_cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await callback.answer("فرآیند پرداخت لغو شد.")
-    if callback.message:
-        await callback.message.edit_text("فرآیند پرداخت لغو شد. هر زمان مایل بودید مجدداً از منو اقدام کنید.")
+    if isinstance(callback.message, Message):
+        await _safe_edit(
+            callback.message,
+            "فرآیند پرداخت لغو شد. هر زمان مایل بودید مجدداً از منو اقدام کنید.",
+        )
 
 
 @router.message(CardPaymentStates.waiting_tx_hash)
@@ -167,7 +181,7 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
     result = await verify_usdt_transaction(network, tx_hash)
 
     if not result.ok:
-        await status_msg.edit_text(f"❌ {esc(result.message)}")
+        await _safe_edit(status_msg, f"❌ {esc(result.message)}")
         return
 
     recorded = await db.record_verified_payment(
@@ -177,20 +191,21 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
         amount_usdt=float(result.amount),
     )
     if not recorded:
-        await status_msg.edit_text("این تراکنش قبلاً ثبت شده است.")
+        await _safe_edit(status_msg, "این تراکنش قبلاً ثبت شده است.")
         return
 
     await state.clear()
     user = await db.get_user(message.from_user.id)
 
-    await status_msg.edit_text(
+    await _safe_edit(
+        status_msg,
         "✅ <b>تراکنش شما با موفقیت تایید شد!</b>\n\n"
         f"• <b>شبکه:</b> {esc(network)}\n"
         f"• <b>مبلغ تاییدشده:</b> {result.amount:.2f} USDT\n"
         f"• <b>کد تراکنش:</b> <code>{esc(tx_hash)}</code>\n\n"
         f"💎 <b>موجودی دوتو (DOTO) معادل {result.amount:.2f} تتر</b> در حساب کاربری و کارت شما شارژ شد "
         "و هم‌اکنون در بخش «حساب کاربری و دارایی» قابل مشاهده است.\n\n"
-        "سفارش صدور و ارسال کارت <b>Dot-One Pay</b> شما ثبت شد و همکاران ما جهت هماهنگی ارسال با شما در ارتباط خواهند بود."
+        "سفارش صدور و ارسال کارت <b>Dot-One Pay</b> شما ثبت شد و همکاران ما جهت هماهنگی ارسال با شما در ارتباط خواهند بود.",
     )
 
     if user:
@@ -223,7 +238,6 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
             except Exception as exc:
                 logger.error("ارسال گزارش خرید به کانال اطلاعات (%s) ناموفق بود: %s", config.orders_channel_id, exc)
 
-        # در صورت عدم تنظیم یا خطا در کانال اطلاعات، به ادمین‌ها ارسال شود تا هیچ خریدی گم نشود
         if not sent_to_channel:
             for admin_id in config.admin_ids:
                 try:
