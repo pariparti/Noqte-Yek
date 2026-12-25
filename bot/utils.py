@@ -52,12 +52,11 @@ def validate_iran_postal_code(raw: str) -> str | None:
     return code
 
 
-def extract_tx_hash(raw: str, network: str) -> str | None:
+def extract_tx_hash(raw: str, network: str = "BEP20") -> str | None:
     text = raw.strip()
+    match = re.search(r"(?<![0-9a-fA-F])(?:0x)?([0-9a-fA-F]{64})(?![0-9a-fA-F])", text)
+    if not match:
+        return None
     if network == "TRC20":
-        match = re.search(r"(?<![0-9a-fA-F])([0-9a-fA-F]{64})(?![0-9a-fA-F])", text)
-        return match.group(1).lower() if match else None
-
-    # شبکه‌های EVM (BEP20 / POLYGON)
-    match = re.search(r"(?:0x)?([0-9a-fA-F]{64})(?![0-9a-fA-F])", text)
-    return ("0x" + match.group(1).lower()) if match else None
+        return match.group(1).lower()
+    return "0x" + match.group(1).lower()

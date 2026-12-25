@@ -37,11 +37,14 @@ async def main() -> None:
 
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info(
-        "DotOneSell_Bot started | ForceJoin=%s | DataChannel=%s | Wallets=%s | RequiredUSDT=%s",
+        "DotOneSell_Bot started | ForceJoin=%s | DataChannel=%s | WalletBEP20=%s | MinUSDT=%s | Bonus=%s%% (min=%s, deduct_base=%s)",
         bool(config.required_channel_id),
         bool(config.data_channel_id),
-        list(config.wallets.keys()),
+        bool(config.wallet_bep20),
         config.required_usdt,
+        config.bonus_rate_percent,
+        config.bonus_min_usdt,
+        config.bonus_deduct_base,
     )
     await dp.start_polling(bot)
 

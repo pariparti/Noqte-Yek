@@ -38,13 +38,16 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
             "• <b>وضعیت احراز هویت:</b> ⚪️ انجام نشده\n"
             "• <b>وضعیت کارت دات‌وان پی:</b> ⚪️ ثبت نشده\n"
             "──────────────\n"
-            "💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>0.00 USDT</b>\n\n"
+            "💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>0.00 USDT</b>\n"
+            "🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>0.00 USDT</b>\n\n"
             "برای ثبت احراز هویت و درخواست کارت، از منوی پایین گزینه <b>«💳 کارت دات‌وان پی»</b> را انتخاب کنید."
         )
         return
 
     card_status_text = "✅ فعال / در صف ارسال" if user["card_status"] == "paid" else "⚪️ ثبت نشده"
-    balance = float(user["doto_usdt_balance"])
+    balance = float(user.get("doto_usdt_balance") or 0.0)
+    bonus = float(user.get("bonus_usdt") or 0.0)
+    total_assets = balance + bonus
 
     await message.answer(
         "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
@@ -53,7 +56,9 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
         f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
         f"• <b>وضعیت کارت دات‌وان پی:</b> {card_status_text}\n"
         "──────────────\n"
-        f"💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>{balance:.2f} USDT</b>"
+        f"💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>{balance:.2f} USDT</b>\n"
+        f"🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>{bonus:.2f} USDT</b>\n"
+        f"💰 <b>مجموع کل دارایی پنل:</b> معادل <b>{total_assets:.2f} USDT</b>"
     )
 
 
@@ -62,6 +67,6 @@ async def handle_support(message: Message, state: FSMContext) -> None:
     await state.clear()
     await message.answer(
         "<b>💬 پشتیبانی رسمی DotOne</b>\n\n"
-        f"برای پیگیری سفارش‌ها یا طرح سوال، با پشتیبانی در ارتباط باشید:\n"
+        "برای پیگیری سفارش‌ها یا طرح سوال، با پشتیبانی در ارتباط باشید:\n"
         f"👉 {esc(config.support_username)}"
     )

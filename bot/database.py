@@ -10,6 +10,18 @@ class Database:
     def _connect(self):
         return aiosqlite.connect(self.db_path, timeout=15)
 
+    async def _ensure_column(
+        self,
+        conn: aiosqlite.Connection,
+        table: str,
+        column: str,
+        definition: str,
+    ) -> None:
+        async with conn.execute(f"PRAGMA table_info({table})") as cursor:
+            existing_cols = {row[1] for row in await cursor.fetchall()}
+        if column not in existing_cols:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
     async def init(self) -> None:
         async with self._connect() as conn:
             await conn.execute("PRAGMA journal_mode=WAL;")
@@ -25,6 +37,7 @@ class Database:
                     address TEXT NOT NULL,
                     postal_code TEXT,
                     doto_usdt_balance REAL NOT NULL DEFAULT 0.0,
+                    bonus_usdt REAL NOT NULL DEFAULT 0.0,
                     card_status TEXT NOT NULL DEFAULT 'none',
                     created_at TEXT NOT NULL
                 )
@@ -38,11 +51,15 @@ class Database:
                     user_id INTEGER NOT NULL,
                     network TEXT NOT NULL,
                     amount_usdt REAL NOT NULL,
+                    bonus_usdt REAL NOT NULL DEFAULT 0.0,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (user_id) REFERENCES users(user_id)
                 )
                 """
             )
+            # مهاجرت خودکار برای دیتابیس‌های قبلی بدون حذف اطلاعات کاربران
+            await self._ensure_column(conn, "users", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
+            await self._ensure_column(conn, "transactions", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
             await conn.commit()
 
     async def get_user(self, user_id: int) -> dict | None:
@@ -98,6 +115,7 @@ class Database:
         tx_hash: str,
         network: str,
         amount_usdt: float,
+        bonus_usdt: float = 0.0,
     ) -> bool:
         now = datetime.now(timezone.utc).isoformat()
         async with self._connect() as conn:
@@ -106,19 +124,20 @@ class Database:
                 await conn.execute("BEGIN IMMEDIATE")
                 await conn.execute(
                     """
-                    INSERT INTO transactions (tx_hash, user_id, network, amount_usdt, created_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO transactions (tx_hash, user_id, network, amount_usdt, bonus_usdt, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (tx_hash.lower(), user_id, network, amount_usdt, now),
+                    (tx_hash.lower(), user_id, network, amount_usdt, bonus_usdt, now),
                 )
                 await conn.execute(
                     """
                     UPDATE users
                     SET doto_usdt_balance = doto_usdt_balance + ?,
+                        bonus_usdt = bonus_usdt + ?,
                         card_status = 'paid'
                     WHERE user_id = ?
                     """,
-                    (amount_usdt, user_id),
+                    (amount_usdt, bonus_usdt, user_id),
                 )
                 await conn.commit()
                 return True
@@ -135,14 +154,16 @@ class Database:
             ) as c2:
                 paid_cards = (await c2.fetchone())[0]
             async with conn.execute(
-                "SELECT COALESCE(SUM(amount_usdt), 0) FROM transactions"
+                "SELECT COALESCE(SUM(amount_usdt), 0), COALESCE(SUM(bonus_usdt), 0) FROM transactions"
             ) as c3:
-                total_usdt = (await c3.fetchone())[0]
+                row = await c3.fetchone()
+                total_usdt, total_bonus = row[0], row[1]
 
         return {
             "total_users": total_users,
             "paid_cards": paid_cards,
             "total_usdt": round(float(total_usdt), 2),
+            "total_bonus": round(float(total_bonus), 2),
         }
 
 

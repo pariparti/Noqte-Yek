@@ -13,6 +13,13 @@ def _env_str(key: str, default: str = "") -> str:
     return val.strip()
 
 
+def _env_bool(key: str, default: bool) -> bool:
+    raw = os.getenv(key)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _parse_admin_ids(raw: str) -> set[int]:
     result: set[int] = set()
     for part in raw.split(","):
@@ -40,9 +47,11 @@ class Config:
     data_channel_id: int | str
     orders_channel_id: int | str
     support_username: str
-    wallets: dict[str, str]
-    trongrid_api_key: str
+    wallet_bep20: str
     required_usdt: Decimal
+    bonus_min_usdt: Decimal
+    bonus_rate_percent: Decimal
+    bonus_deduct_base: bool
     tx_max_age_hours: int
     db_path: str
 
@@ -51,16 +60,6 @@ def load_config() -> Config:
     token = _env_str("BOT_TOKEN")
     if not token:
         raise ValueError("متغیر BOT_TOKEN در فایل .env تنظیم نشده است.")
-
-    wallets: dict[str, str] = {}
-    for net, env_key in (
-        ("TRC20", "WALLET_TRC20"),
-        ("BEP20", "WALLET_BEP20"),
-        ("POLYGON", "WALLET_POLYGON"),
-    ):
-        addr = _env_str(env_key)
-        if addr:
-            wallets[net] = addr
 
     data_channel_id = _parse_chat_id(_env_str("DATA_CHANNEL_ID"))
     orders_channel_id = _parse_chat_id(_env_str("ORDERS_CHANNEL_ID")) or data_channel_id
@@ -73,9 +72,11 @@ def load_config() -> Config:
         data_channel_id=data_channel_id,
         orders_channel_id=orders_channel_id,
         support_username=_env_str("SUPPORT_USERNAME", "@DotOneSupport"),
-        wallets=wallets,
-        trongrid_api_key=_env_str("TRONGRID_API_KEY"),
+        wallet_bep20=_env_str("WALLET_BEP20"),
         required_usdt=Decimal(_env_str("REQUIRED_USDT", "100")),
+        bonus_min_usdt=Decimal(_env_str("BONUS_MIN_USDT", "150")),
+        bonus_rate_percent=Decimal(_env_str("BONUS_RATE_PERCENT", "9")),
+        bonus_deduct_base=_env_bool("BONUS_DEDUCT_BASE", True),
         tx_max_age_hours=int(_env_str("TX_MAX_AGE_HOURS", "24")),
         db_path=_env_str("DB_PATH", "dotone.db"),
     )

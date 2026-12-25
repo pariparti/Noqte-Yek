@@ -17,12 +17,6 @@ BTN_SKIP_POSTAL = "⏭ رد کردن (اختیاری)"
 
 MAIN_MENU_BUTTONS = {BTN_CARD, BTN_SIM, BTN_MINER, BTN_PROFILE, BTN_SUPPORT}
 
-NETWORK_LABELS = {
-    "TRC20": "🌐 شبکه TRC20 (Tron)",
-    "BEP20": "🌐 شبکه BEP20 (BNB Smart Chain)",
-    "POLYGON": "🌐 شبکه Polygon (USDT)",
-}
-
 
 def force_join_kb(channel_url: str) -> InlineKeyboardMarkup:
     rows = []
@@ -83,11 +77,11 @@ def confirm_registration_kb() -> InlineKeyboardMarkup:
 
 
 def card_intro_kb(already_paid: bool) -> InlineKeyboardMarkup:
-    amount = config.required_usdt
+    min_amount = config.required_usdt
     btn_text = (
-        f"➕ شارژ مجدد / ثبت سفارش جدید ({amount} USDT)"
+        f"➕ شارژ مجدد / سفارش جدید (حداقل {min_amount} USDT)"
         if already_paid
-        else f"💳 درخواست و فعال‌سازی کارت ({amount} USDT)"
+        else f"💳 درخواست و صدور کارت (حداقل {min_amount} USDT)"
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -96,19 +90,10 @@ def card_intro_kb(already_paid: bool) -> InlineKeyboardMarkup:
     )
 
 
-def network_select_kb(available_networks: list[str]) -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=NETWORK_LABELS.get(net, net), callback_data=f"net:{net}")]
-        for net in available_networks
-    ]
-    rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="card_back")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 def payment_wait_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 تغییر شبکه واریز", callback_data="card_order")],
+            [InlineKeyboardButton(text="🔙 بازگشت به توضیحات کارت", callback_data="card_back")],
             [InlineKeyboardButton(text="❌ انصراف", callback_data="card_cancel")],
         ]
     )
