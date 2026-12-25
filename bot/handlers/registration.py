@@ -5,7 +5,7 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
 
 from bot.config import config
 from bot.database import db
-from bot.handlers.card import CARD_DESCRIPTION
+from bot.handlers.card import build_card_description
 from bot.keyboards import (
     BTN_CANCEL,
     BTN_SKIP_POSTAL,
@@ -243,18 +243,21 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
             reply_markup=main_menu_kb(),
         )
         if data.get("kyc_source") == "card":
+            promo = await db.get_promo_status()
             await callback.message.answer(
-                CARD_DESCRIPTION,
+                build_card_description(promo, user=None),
                 reply_markup=card_intro_kb(already_paid=False),
             )
 
+    # ذخیره اختصاصی پرونده احراز هویت فقط در کانال دیتا (DATA_CHANNEL_ID)
     username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
+    direct_chat_link = f'<a href="tg://user?id={callback.from_user.id}">پیام مستقیم</a>'
     kyc_log = (
         "🗂 <b>پرونده احراز هویت کاربر — DotOne</b>\n"
         f"#احراز_هویت  #کاربر_{callback.from_user.id}\n"
         "──────────────\n"
         f"• <b>نام و نام خانوادگی:</b> {esc(data['full_name'])}\n"
-        f"• <b>یوزرنیم:</b> {username_str}\n"
+        f"• <b>آیدی تلگرام:</b> {username_str} | {direct_chat_link}\n"
         f"• <b>آیدی عددی:</b> <code>{callback.from_user.id}</code>\n"
         f"• <b>شماره همراه (تلگرام):</b> <code>{esc(data['phone'])}</code>\n"
         f"• <b>کد ملی:</b> <code>{esc(data['national_id'])}</code>\n"
@@ -268,7 +271,7 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
             await bot.send_message(config.data_channel_id, kyc_log)
             sent_to_channel = True
         except Exception as exc:
-            logger.error("ارسال پرونده احراز هویت به کانال اطلاعات (%s) ناموفق بود: %s", config.data_channel_id, exc)
+            logger.error("ارسال پرونده احراز هویت به کانال دیتا (%s) ناموفق بود: %s", config.data_channel_id, exc)
 
     if not sent_to_channel:
         for admin_id in config.admin_ids:

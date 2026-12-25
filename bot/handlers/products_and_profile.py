@@ -32,22 +32,46 @@ async def handle_miner_coming_soon(message: Message, state: FSMContext) -> None:
 async def handle_profile(message: Message, state: FSMContext) -> None:
     await state.clear()
     user = await db.get_user(message.from_user.id)
+    promo = await db.get_promo_status()
+
     if not user:
+        promo_line = (
+            f"\n🔥 <b>جایگاه فعلی شما برای بونس ۱۰۰ دلاری:</b> نفر {promo['next_rank']:,} از {promo['total']:,} "
+            f"<i>(باقی‌مانده: {promo['remaining']:,} کارت)</i>\n"
+            if promo["is_open"]
+            else "\n"
+        )
         await message.answer(
             "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
             "• <b>وضعیت احراز هویت:</b> ⚪️ انجام نشده\n"
             "• <b>وضعیت کارت دات‌وان پی:</b> ⚪️ ثبت نشده\n"
             "──────────────\n"
             "💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>0.00 USDT</b>\n"
-            "🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>0.00 USDT</b>\n\n"
-            "برای ثبت احراز هویت و درخواست کارت، از منوی پایین گزینه <b>«💳 کارت دات‌وان پی»</b> را انتخاب کنید."
+            "🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>0.00 USDT</b>"
+            f"{promo_line}\n"
+            "برای ثبت احراز هویت و تثبیت جایگاه هدیه خود، از منوی پایین گزینه <b>«💳 کارت دات‌وان پی»</b> را انتخاب کنید."
         )
         return
 
-    card_status_text = "✅ فعال / در صف ارسال" if user["card_status"] == "paid" else "⚪️ ثبت نشده"
+    is_paid = user["card_status"] == "paid"
+    card_status_text = "✅ فعال / در صف ارسال" if is_paid else "⚪️ ثبت نشده"
     balance = float(user.get("doto_usdt_balance") or 0.0)
     bonus = float(user.get("bonus_usdt") or 0.0)
     total_assets = balance + bonus
+
+    if is_paid:
+        rank = user.get("promo_rank")
+        if rank and rank <= promo["total"]:
+            promo_line = f"🏆 <b>جایگاه هدیه ۱۰۰ دلاری:</b> نفر {rank:,} از {promo['total']:,} (تثبیت‌شده ✅)\n"
+        else:
+            promo_line = ""
+    elif promo["is_open"]:
+        promo_line = (
+            f"🔥 <b>جایگاه آماده ثبت برای بونس ۱۰۰ دلاری:</b> نفر {promo['next_rank']:,} از {promo['total']:,} "
+            f"<i>(ظرفیت باقی‌مانده: {promo['remaining']:,})</i>\n"
+        )
+    else:
+        promo_line = ""
 
     await message.answer(
         "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
@@ -55,6 +79,7 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
         f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
         f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
         f"• <b>وضعیت کارت دات‌وان پی:</b> {card_status_text}\n"
+        f"{promo_line}"
         "──────────────\n"
         f"💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>{balance:.2f} USDT</b>\n"
         f"🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>{bonus:.2f} USDT</b>\n"

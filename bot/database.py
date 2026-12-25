@@ -39,6 +39,7 @@ class Database:
                     doto_usdt_balance REAL NOT NULL DEFAULT 0.0,
                     bonus_usdt REAL NOT NULL DEFAULT 0.0,
                     card_status TEXT NOT NULL DEFAULT 'none',
+                    promo_rank INTEGER,
                     created_at TEXT NOT NULL
                 )
                 """
@@ -58,6 +59,7 @@ class Database:
                 """
             )
             await self._ensure_column(conn, "users", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
+            await self._ensure_column(conn, "users", "promo_rank", "INTEGER")
             await self._ensure_column(conn, "transactions", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
             await conn.commit()
 
@@ -116,19 +118,67 @@ class Database:
             ) as cursor:
                 return (await cursor.fetchone()) is not None
 
+    async def get_promo_status(self) -> dict:
+        async with self._connect() as conn:
+            async with conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(promo_rank), 0) FROM users WHERE card_status = 'paid'"
+            ) as cur:
+                paid_count, max_rank = await cur.fetchone()
+
+        claimed = max(config.promo_base_count + paid_count, max_rank)
+        total = config.promo_total_slots
+        remaining = max(0, total - claimed)
+        next_rank = claimed + 1
+
+        return {
+            "claimed": claimed,
+            "total": total,
+            "remaining": remaining,
+            "next_rank": next_rank,
+            "is_open": next_rank <= total,
+        }
+
     async def record_verified_payment(
         self,
         user_id: int,
+        username: str | None,
         tx_hash: str,
         network: str,
         amount_usdt: float,
         bonus_usdt: float = 0.0,
-    ) -> bool:
+    ) -> dict | None:
         now = datetime.now(timezone.utc).isoformat()
         async with self._connect() as conn:
             try:
                 await conn.execute("PRAGMA foreign_keys=ON;")
                 await conn.execute("BEGIN IMMEDIATE")
+
+                async with conn.execute(
+                    "SELECT promo_rank FROM users WHERE user_id = ?", (user_id,)
+                ) as cur:
+                    user_row = await cur.fetchone()
+                    if not user_row:
+                        await conn.rollback()
+                        return None
+                    current_rank = user_row[0]
+
+                if current_rank is None:
+                    async with conn.execute(
+                        """
+                        SELECT COUNT(*), COALESCE(MAX(promo_rank), 0)
+                        FROM users
+                        WHERE card_status = 'paid' AND user_id != ?
+                        """,
+                        (user_id,),
+                    ) as cur:
+                        paid_others, max_rank = await cur.fetchone()
+                    assigned_rank = max(
+                        config.promo_base_count + paid_others + 1,
+                        max_rank + 1,
+                    )
+                else:
+                    assigned_rank = current_rank
+
                 await conn.execute(
                     """
                     INSERT INTO transactions (tx_hash, user_id, network, amount_usdt, bonus_usdt, created_at)
@@ -139,18 +189,36 @@ class Database:
                 await conn.execute(
                     """
                     UPDATE users
-                    SET doto_usdt_balance = doto_usdt_balance + ?,
+                    SET username = ?,
+                        doto_usdt_balance = doto_usdt_balance + ?,
                         bonus_usdt = bonus_usdt + ?,
-                        card_status = 'paid'
+                        card_status = 'paid',
+                        promo_rank = ?
                     WHERE user_id = ?
                     """,
-                    (amount_usdt, bonus_usdt, user_id),
+                    (username, amount_usdt, bonus_usdt, assigned_rank, user_id),
                 )
+
+                async with conn.execute(
+                    """
+                    SELECT COUNT(*), COALESCE(SUM(amount_usdt), 0), COALESCE(SUM(bonus_usdt), 0)
+                    FROM transactions
+                    WHERE user_id = ?
+                    """,
+                    (user_id,),
+                ) as cur:
+                    tx_count, total_spent, total_bonus = await cur.fetchone()
+
                 await conn.commit()
-                return True
+                return {
+                    "promo_rank": assigned_rank,
+                    "tx_count": int(tx_count),
+                    "total_spent": round(float(total_spent), 2),
+                    "total_bonus": round(float(total_bonus), 2),
+                }
             except aiosqlite.IntegrityError:
                 await conn.rollback()
-                return False
+                return None
 
     async def get_stats(self) -> dict:
         async with self._connect() as conn:

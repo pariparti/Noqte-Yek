@@ -45,13 +45,15 @@ class Config:
     required_channel_id: int | str
     required_channel_url: str
     data_channel_id: int | str
-    orders_channel_id: int | str
+    buyers_channel_id: int | str
     support_username: str
     wallet_bep20: str
     required_usdt: Decimal
     bonus_min_usdt: Decimal
     bonus_rate_percent: Decimal
     bonus_deduct_base: bool
+    promo_total_slots: int
+    promo_base_count: int
     tx_max_age_hours: int
     db_path: str
 
@@ -62,7 +64,13 @@ def load_config() -> Config:
         raise ValueError("متغیر BOT_TOKEN در فایل .env تنظیم نشده است.")
 
     data_channel_id = _parse_chat_id(_env_str("DATA_CHANNEL_ID"))
-    orders_channel_id = _parse_chat_id(_env_str("ORDERS_CHANNEL_ID")) or data_channel_id
+    # کانال خریداران کاملاً مستقل از کانال دیتا است و هرگز به DATA_CHANNEL_ID برنمی‌گردد
+    buyers_channel_id = _parse_chat_id(
+        _env_str("BUYERS_CHANNEL_ID") or _env_str("ORDERS_CHANNEL_ID")
+    )
+
+    promo_total_slots = max(1, int(_env_str("PROMO_TOTAL_SLOTS", "10000")))
+    promo_base_count = max(0, int(_env_str("PROMO_BASE_COUNT", "1500")))
 
     return Config(
         bot_token=token,
@@ -70,13 +78,15 @@ def load_config() -> Config:
         required_channel_id=_parse_chat_id(_env_str("REQUIRED_CHANNEL_ID")),
         required_channel_url=_env_str("REQUIRED_CHANNEL_URL"),
         data_channel_id=data_channel_id,
-        orders_channel_id=orders_channel_id,
+        buyers_channel_id=buyers_channel_id,
         support_username=_env_str("SUPPORT_USERNAME", "@DotOneSupport"),
         wallet_bep20=_env_str("WALLET_BEP20"),
         required_usdt=Decimal(_env_str("REQUIRED_USDT", "100")),
         bonus_min_usdt=Decimal(_env_str("BONUS_MIN_USDT", "150")),
         bonus_rate_percent=Decimal(_env_str("BONUS_RATE_PERCENT", "9")),
         bonus_deduct_base=_env_bool("BONUS_DEDUCT_BASE", True),
+        promo_total_slots=promo_total_slots,
+        promo_base_count=promo_base_count,
         tx_max_age_hours=int(_env_str("TX_MAX_AGE_HOURS", "24")),
         db_path=_env_str("DB_PATH", "dotone.db"),
     )

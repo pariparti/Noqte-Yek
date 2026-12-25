@@ -19,6 +19,15 @@ async def main() -> None:
 
     await db.init()
 
+    if (
+        config.data_channel_id
+        and config.buyers_channel_id
+        and config.data_channel_id == config.buyers_channel_id
+    ):
+        logging.warning(
+            "هشدار: DATA_CHANNEL_ID و BUYERS_CHANNEL_ID یکسان تنظیم شده‌اند! لطفاً آیدی کانال خریداران را جدا کنید."
+        )
+
     bot = Bot(
         token=config.bot_token,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
@@ -36,15 +45,15 @@ async def main() -> None:
     dp.include_router(products_and_profile.router)
 
     await bot.delete_webhook(drop_pending_updates=True)
+    promo = await db.get_promo_status()
     logging.info(
-        "DotOneSell_Bot started | ForceJoin=%s | DataChannel=%s | WalletBEP20=%s | MinUSDT=%s | Bonus=%s%% (min=%s, deduct_base=%s)",
+        "DotOneSell_Bot started | ForceJoin=%s | DataChannel=%s | BuyersChannel=%s | WalletBEP20=%s | Promo=%s/%s",
         bool(config.required_channel_id),
         bool(config.data_channel_id),
+        bool(config.buyers_channel_id),
         bool(config.wallet_bep20),
-        config.required_usdt,
-        config.bonus_rate_percent,
-        config.bonus_min_usdt,
-        config.bonus_deduct_base,
+        promo["claimed"],
+        promo["total"],
     )
     await dp.start_polling(bot)
 
