@@ -41,11 +41,11 @@ def main_menu_kb() -> ReplyKeyboardMarkup:
 def phone_request_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="📱 ارسال خودکار شماره همراه من", request_contact=True)],
+            [KeyboardButton(text="📱 اشتراک‌گذاری شماره همراه من", request_contact=True)],
             [KeyboardButton(text=BTN_CANCEL)],
         ],
         resize_keyboard=True,
-        one_time_keyboard=True,
+        one_time_keyboard=False,
     )
 
 

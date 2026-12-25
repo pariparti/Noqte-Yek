@@ -3,6 +3,15 @@ import re
 
 PERSIAN_ARABIC_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
+# کدهای ملی تستی و ساختگی پرکاربرد که به‌طور اتفاقی از الگوریتم Mod-11 عبور می‌کنند
+FAKE_NATIONAL_IDS = {
+    "0123456789",
+    "1234567891",
+    "9876543210",
+    "0012345678",
+    "1122334455",
+}
+
 
 def esc(text: str | None) -> str:
     return html.escape(text or "")
@@ -35,7 +44,16 @@ def validate_iran_national_id(raw: str) -> str | None:
     code = re.sub(r"[\s\-]", "", normalize_digits(raw))
     if not re.fullmatch(r"\d{10}", code):
         return None
-    if len(set(code)) == 1:
+    if code in FAKE_NATIONAL_IDS:
+        return None
+    # رد کردن ارقام کاملاً یکسان یا تکرار غیرطبیعی ۷ رقم پشت‌سرهم
+    if len(set(code)) == 1 or re.search(r"(\d)\1{6,}", code):
+        return None
+    # پیش‌شماره شهر 000 و سریال 000000 در کد ملی ایران معتبر نیستند
+    if code.startswith("000") or code[3:9] == "000000":
+        return None
+    # رد کردن دنباله‌های عددی صعودی یا نزولی
+    if code[:9] in "0123456789012345678" or code[:9] in "9876543210987654321":
         return None
 
     total = sum(int(code[i]) * (10 - i) for i in range(9))

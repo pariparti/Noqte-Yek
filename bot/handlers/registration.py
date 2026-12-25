@@ -57,33 +57,45 @@ async def process_full_name(message: Message, state: FSMContext) -> None:
     await state.set_state(RegistrationStates.phone)
     await message.answer(
         "<b>مرحله ۲ از ۵</b>\n"
-        "لطفاً <b>شماره همراه</b> خود را با دکمه زیر ارسال کنید یا به صورت دستی وارد نمایید (مثال: 09123456789):",
+        "برای تایید شماره همراه، لطفاً فقط دکمه <b>«📱 اشتراک‌گذاری شماره همراه من»</b> در پایین صفحه را لمس کنید:\n"
+        "<i>(امکان وارد کردن دستی شماره وجود ندارد.)</i>",
         reply_markup=phone_request_kb(),
     )
 
 
 @router.message(RegistrationStates.phone)
 async def process_phone(message: Message, state: FSMContext) -> None:
-    raw_phone: str | None = None
+    if not message.contact:
+        await message.answer(
+            "⚠️ امکان وارد کردن دستی شماره همراه وجود ندارد.\n"
+            "لطفاً فقط دکمه <b>«📱 اشتراک‌گذاری شماره همراه من»</b> در پایین صفحه را لمس کنید:",
+            reply_markup=phone_request_kb(),
+        )
+        return
 
-    if message.contact:
-        if message.contact.user_id and message.contact.user_id != message.from_user.id:
-            await message.answer("لطفاً فقط شماره همراه متعلق به حساب تلگرام خودتان را ارسال کنید.")
-            return
-        raw_phone = message.contact.phone_number
-    elif message.text:
-        raw_phone = message.text
+    if message.contact.user_id != message.from_user.id:
+        await message.answer(
+            "⚠️ فقط می‌توانید شماره متعلق به حساب تلگرام خودتان را به اشتراک بگذارید.\n"
+            "لطفاً از دکمه <b>«📱 اشتراک‌گذاری شماره همراه من»</b> در پایین صفحه استفاده کنید:",
+            reply_markup=phone_request_kb(),
+        )
+        return
 
-    phone = normalize_iran_phone(raw_phone) if raw_phone else None
+    phone = normalize_iran_phone(message.contact.phone_number)
     if not phone:
-        await message.answer("شماره همراه معتبر نیست. لطفاً از دکمه زیر استفاده کنید یا شماره را با فرمت 09123456789 وارد کنید.")
+        await message.answer(
+            "⚠️ شماره ثبت‌شده روی اکانت تلگرام شما شماره همراه ایران (+98) نیست.\n"
+            "برای تکمیل احراز هویت باید با اکانت تلگرام دارای شماره ایران اقدام کنید.",
+            reply_markup=phone_request_kb(),
+        )
         return
 
     await state.update_data(phone=phone)
     await state.set_state(RegistrationStates.national_id)
     await message.answer(
         "<b>مرحله ۳ از ۵</b>\n"
-        "لطفاً <b>کد ملی ۱۰ رقمی</b> خود را وارد کنید:",
+        "لطفاً <b>کد ملی ۱۰ رقمی واقعی</b> خود را وارد کنید:\n"
+        "<i>(کارت دات‌وان پی به نام و کد ملی شما صادر می‌شود؛ در صورت ثبت کد ملی غیرواقعی، درخواست شما رد خواهد شد.)</i>",
         reply_markup=cancel_kb(),
     )
 
@@ -91,12 +103,22 @@ async def process_phone(message: Message, state: FSMContext) -> None:
 @router.message(RegistrationStates.national_id)
 async def process_national_id(message: Message, state: FSMContext) -> None:
     if not message.text:
-        await message.answer("لطفاً کد ملی ۱۰ رقمی را به صورت عددی وارد کنید.")
+        await message.answer("لطفاً کد ملی ۱۰ رقمی خود را به صورت عددی وارد کنید.")
         return
 
     national_id = validate_iran_national_id(message.text)
     if not national_id:
-        await message.answer("کد ملی واردشده نامعتبر است. لطفاً دقت کرده و ۱۰ رقم صحیح را ارسال کنید.")
+        await message.answer(
+            "❌ کد ملی واردشده نامعتبر است.\n"
+            "لطفاً کد ملی ۱۰ رقمی واقعی خود را بدون خطا وارد کنید:"
+        )
+        return
+
+    if await db.is_national_id_taken(national_id, message.from_user.id):
+        await message.answer(
+            "❌ این کد ملی قبلاً برای حساب کاربری دیگری ثبت شده است.\n"
+            "هر کد ملی فقط برای یک حساب قابل استفاده است. لطفاً کد ملی خود را بررسی کرده و مجدداً ارسال کنید:"
+        )
         return
 
     await state.update_data(national_id=national_id)
@@ -145,7 +167,7 @@ async def process_postal_code(message: Message, state: FSMContext) -> None:
     summary = (
         "<b>بررسی و تایید اطلاعات احراز هویت</b>\n\n"
         f"• <b>نام و نام خانوادگی:</b> {esc(data['full_name'])}\n"
-        f"• <b>شماره همراه:</b> <code>{esc(data['phone'])}</code>\n"
+        f"• <b>شماره همراه (تاییدشده تلگرام):</b> <code>{esc(data['phone'])}</code>\n"
         f"• <b>کد ملی:</b> <code>{esc(data['national_id'])}</code>\n"
         f"• <b>آدرس منزل:</b> {esc(data['address'])}\n"
         f"• <b>کد پستی:</b> {esc(postal_code) if postal_code else 'ثبت نشده'}\n\n"
@@ -165,7 +187,7 @@ async def restart_registration(callback: CallbackQuery, state: FSMContext) -> No
     await state.set_state(RegistrationStates.full_name)
     await state.update_data(kyc_source=kyc_source)
 
-    if callback.message:
+    if isinstance(callback.message, Message):
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
@@ -184,7 +206,20 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
         await state.clear()
         return
 
-    # پاک‌سازی فوری State برای جلوگیری از ثبت تکراری هنگام دوبار کلیک سریع
+    if await db.is_national_id_taken(data["national_id"], callback.from_user.id):
+        await callback.answer("این کد ملی قبلاً توسط کاربر دیگری ثبت شده است.", show_alert=True)
+        await state.clear()
+        if isinstance(callback.message, Message):
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            await callback.message.answer(
+                "❌ این کد ملی قبلاً ثبت شده است. لطفاً مجدداً با کد ملی واقعی خود احراز هویت کنید.",
+                reply_markup=main_menu_kb(),
+            )
+        return
+
     await state.clear()
 
     await db.upsert_user(
@@ -198,7 +233,7 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
     )
     await callback.answer("احراز هویت شما با موفقیت ثبت شد!")
 
-    if callback.message:
+    if isinstance(callback.message, Message):
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
@@ -213,7 +248,6 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
                 reply_markup=card_intro_kb(already_paid=False),
             )
 
-    # ذخیره مرتب پرونده احراز هویت در کانال خصوصی اطلاعات
     username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
     kyc_log = (
         "🗂 <b>پرونده احراز هویت کاربر — DotOne</b>\n"
@@ -222,7 +256,7 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
         f"• <b>نام و نام خانوادگی:</b> {esc(data['full_name'])}\n"
         f"• <b>یوزرنیم:</b> {username_str}\n"
         f"• <b>آیدی عددی:</b> <code>{callback.from_user.id}</code>\n"
-        f"• <b>شماره همراه:</b> <code>{esc(data['phone'])}</code>\n"
+        f"• <b>شماره همراه (تلگرام):</b> <code>{esc(data['phone'])}</code>\n"
         f"• <b>کد ملی:</b> <code>{esc(data['national_id'])}</code>\n"
         f"• <b>آدرس منزل:</b> {esc(data['address'])}\n"
         f"• <b>کد پستی:</b> {esc(data.get('postal_code')) or 'ثبت نشده'}"

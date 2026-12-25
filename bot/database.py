@@ -57,7 +57,6 @@ class Database:
                 )
                 """
             )
-            # مهاجرت خودکار برای دیتابیس‌های قبلی بدون حذف اطلاعات کاربران
             await self._ensure_column(conn, "users", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
             await self._ensure_column(conn, "transactions", "bonus_usdt", "REAL NOT NULL DEFAULT 0.0")
             await conn.commit()
@@ -70,6 +69,14 @@ class Database:
             ) as cursor:
                 row = await cursor.fetchone()
                 return dict(row) if row else None
+
+    async def is_national_id_taken(self, national_id: str, exclude_user_id: int) -> bool:
+        async with self._connect() as conn:
+            async with conn.execute(
+                "SELECT 1 FROM users WHERE national_id = ? AND user_id != ?",
+                (national_id, exclude_user_id),
+            ) as cursor:
+                return (await cursor.fetchone()) is not None
 
     async def upsert_user(
         self,
