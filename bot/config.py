@@ -38,6 +38,15 @@ def _parse_chat_id(raw: str) -> int | str:
     return val
 
 
+def _parse_hhmm(raw: str, default_hour: int = 18, default_minute: int = 0) -> tuple[int, int]:
+    parts = raw.strip().split(":")
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        hour, minute = int(parts[0]), int(parts[1])
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return hour, minute
+    return default_hour, default_minute
+
+
 @dataclass(frozen=True)
 class Config:
     bot_token: str
@@ -54,6 +63,10 @@ class Config:
     bonus_deduct_base: bool
     promo_total_slots: int
     promo_base_count: int
+    scheduled_broadcast_enabled: bool
+    scheduled_broadcast_hour: int
+    scheduled_broadcast_minute: int
+    scheduled_broadcast_to_channel: bool
     tx_max_age_hours: int
     db_path: str
 
@@ -64,13 +77,13 @@ def load_config() -> Config:
         raise ValueError("متغیر BOT_TOKEN در فایل .env تنظیم نشده است.")
 
     data_channel_id = _parse_chat_id(_env_str("DATA_CHANNEL_ID"))
-    # کانال خریداران کاملاً مستقل از کانال دیتا است و هرگز به DATA_CHANNEL_ID برنمی‌گردد
     buyers_channel_id = _parse_chat_id(
         _env_str("BUYERS_CHANNEL_ID") or _env_str("ORDERS_CHANNEL_ID")
     )
 
     promo_total_slots = max(1, int(_env_str("PROMO_TOTAL_SLOTS", "10000")))
     promo_base_count = max(0, int(_env_str("PROMO_BASE_COUNT", "1500")))
+    bc_hour, bc_minute = _parse_hhmm(_env_str("SCHEDULED_BROADCAST_TIME", "18:00"))
 
     return Config(
         bot_token=token,
@@ -87,6 +100,10 @@ def load_config() -> Config:
         bonus_deduct_base=_env_bool("BONUS_DEDUCT_BASE", True),
         promo_total_slots=promo_total_slots,
         promo_base_count=promo_base_count,
+        scheduled_broadcast_enabled=_env_bool("SCHEDULED_BROADCAST_ENABLED", True),
+        scheduled_broadcast_hour=bc_hour,
+        scheduled_broadcast_minute=bc_minute,
+        scheduled_broadcast_to_channel=_env_bool("SCHEDULED_BROADCAST_TO_CHANNEL", True),
         tx_max_age_hours=int(_env_str("TX_MAX_AGE_HOURS", "24")),
         db_path=_env_str("DB_PATH", "dotone.db"),
     )

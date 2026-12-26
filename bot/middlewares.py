@@ -6,6 +6,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from bot.config import config
+from bot.database import db
 from bot.keyboards import force_join_kb
 
 logger = logging.getLogger(__name__)
@@ -29,20 +30,31 @@ async def is_user_subscribed(bot: Bot, user_id: int) -> bool:
 
 
 class ForceJoinMiddleware(BaseMiddleware):
+    def __init__(self) -> None:
+        self._recorded_members: set[int] = set()
+
     async def __call__(
         self,
         handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
+        user = getattr(event, "from_user", None)
+
+        # ثبت خودکار تمام ممبرهای ربات برای ارسال پیام‌های همگانی (یک‌بار در هر نشست برای حداکثر سرعت)
+        if user is not None and not user.is_bot and user.id not in self._recorded_members:
+            try:
+                await db.touch_member(user.id, user.username, user.full_name)
+                self._recorded_members.add(user.id)
+            except Exception as exc:
+                logger.warning("ثبت ممبر %s در bot_members ناموفق بود: %s", user.id, exc)
+
         if not config.required_channel_id:
             return await handler(event, data)
 
-        user = getattr(event, "from_user", None)
         if user is None or user.id in config.admin_ids:
             return await handler(event, data)
 
-        # اجازه عبور به دکمه بررسی مجدد عضویت
         if isinstance(event, CallbackQuery) and event.data == "check_subscription":
             return await handler(event, data)
 

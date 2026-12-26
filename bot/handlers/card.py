@@ -83,7 +83,6 @@ def build_card_description(promo: dict, user: dict | None = None) -> str:
 
 
 def calculate_bonus(amount_usdt: Decimal) -> tuple[Decimal, Decimal]:
-    """بازگرداندن (مبلغ مشمول سود، مبلغ سود ۹ درصد)."""
     if amount_usdt < config.bonus_min_usdt:
         return Decimal("0"), Decimal("0")
 
@@ -109,10 +108,9 @@ async def _safe_edit(message: Message, text: str, reply_markup=None) -> None:
             raise
 
 
-@router.message(F.text == BTN_CARD)
-async def show_card_info(message: Message, state: FSMContext) -> None:
+async def _open_card_flow(message: Message, state: FSMContext, user_id: int) -> None:
     await state.clear()
-    user = await db.get_user(message.from_user.id)
+    user = await db.get_user(user_id)
     promo = await db.get_promo_status()
 
     if not user:
@@ -141,6 +139,18 @@ async def show_card_info(message: Message, state: FSMContext) -> None:
         build_card_description(promo, user=user),
         reply_markup=card_intro_kb(already_paid=user["card_status"] == "paid"),
     )
+
+
+@router.message(F.text == BTN_CARD)
+async def show_card_info(message: Message, state: FSMContext) -> None:
+    await _open_card_flow(message, state, message.from_user.id)
+
+
+@router.callback_query(F.data == "promo_open_card")
+async def cb_promo_open_card(callback: CallbackQuery, state: FSMContext) -> None:
+    await callback.answer()
+    if isinstance(callback.message, Message):
+        await _open_card_flow(callback.message, state, callback.from_user.id)
 
 
 @router.callback_query(F.data == "card_back")
@@ -210,18 +220,10 @@ async def cb_card_cancel(callback: CallbackQuery, state: FSMContext) -> None:
         )
 
 
-@router.message(CardPaymentStates.waiting_tx_hash)
+@router.message(CardPaymentStates.waiting_tx_hash, ~F.text.in_(MAIN_MENU_BUTTONS))
 async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None:
     if not message.text:
         await message.answer("لطفاً شناسه تراکنش (TXID) را به صورت متن ارسال کنید.")
-        return
-
-    if message.text in MAIN_MENU_BUTTONS:
-        await state.clear()
-        await message.answer(
-            "فرآیند بررسی تراکنش لغو شد. لطفاً گزینه مورد نظر خود را دوباره لمس کنید.",
-            reply_markup=main_menu_kb(),
-        )
         return
 
     tx_hash = extract_tx_hash(message.text, "BEP20")
@@ -302,7 +304,6 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
             else "• <b>سود ۹٪ این خرید:</b> <code>0.00</code> USDT\n"
         )
 
-        # ارسال اختصاصی به کانال «خریداران» (کاملاً جدا از کانال دیتا)
         buyer_log = (
             "💰 <b>خریدار تاییدشده — کارت دات‌وان پی</b>\n"
             f"#خریدار_کارت  #کاربر_{user['user_id']}\n"
@@ -346,7 +347,6 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
                     exc,
                 )
 
-        # در صورت تنظیم نبودن یا خطای کانال خریداران، فقط به ادمین‌ها ارسال می‌شود (هرگز با کانال دیتا قاطی نمی‌شود)
         if not sent_to_buyers_channel:
             for admin_id in config.admin_ids:
                 try:

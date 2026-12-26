@@ -12,3 +12,8 @@ class RegistrationStates(StatesGroup):
 
 class CardPaymentStates(StatesGroup):
     waiting_tx_hash = State()
+
+
+class SimStates(StatesGroup):
+    waiting_search = State()
+    waiting_tx_hash = State()

@@ -1,9 +1,10 @@
 from aiogram import Bot, F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from bot.database import db
+from bot.handlers.card import _open_card_flow
 from bot.keyboards import main_menu_kb
 from bot.middlewares import is_user_subscribed
 from bot.utils import esc
@@ -45,7 +46,11 @@ async def send_main_menu(message: Message, state: FSMContext, user_id: int) -> N
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext) -> None:
+async def cmd_start(message: Message, command: CommandObject, state: FSMContext) -> None:
+    if command.args == "card":
+        await message.answer("به ربات رسمی <b>DotOne محصولات</b> خوش آمدید.", reply_markup=main_menu_kb())
+        await _open_card_flow(message, state, message.from_user.id)
+        return
     await send_main_menu(message, state, message.from_user.id)
 
 

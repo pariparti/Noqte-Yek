@@ -4,19 +4,11 @@ from aiogram.types import Message
 
 from bot.config import config
 from bot.database import db
-from bot.keyboards import BTN_MINER, BTN_PROFILE, BTN_SIM, BTN_SUPPORT
+from bot.keyboards import BTN_MINER, BTN_PROFILE, BTN_SUPPORT
+from bot.services.sim_catalog import format_sim_number
 from bot.utils import esc
 
 router = Router()
-
-
-@router.message(F.text == BTN_SIM)
-async def handle_sim_coming_soon(message: Message, state: FSMContext) -> None:
-    await state.clear()
-    await message.answer(
-        "<b>📱 سیم‌کارت دات‌وان</b>\n\n"
-        "این بخش در حال توسعه است و <b>به‌زودی</b> در دسترس قرار خواهد گرفت."
-    )
 
 
 @router.message(F.text == BTN_MINER)
@@ -49,7 +41,7 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
             "💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>0.00 USDT</b>\n"
             "🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>0.00 USDT</b>"
             f"{promo_line}\n"
-            "برای ثبت احراز هویت و تثبیت جایگاه هدیه خود، از منوی پایین گزینه <b>«💳 کارت دات‌وان پی»</b> را انتخاب کنید."
+            "برای ثبت احراز هویت و سفارش کارت یا سیم‌کارت، از منوی پایین اقدام کنید."
         )
         return
 
@@ -73,6 +65,15 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
     else:
         promo_line = ""
 
+    user_sims = await db.get_user_sims(message.from_user.id)
+    sims_block = ""
+    if user_sims:
+        sim_lines = "\n".join(
+            f"• <code>{esc(format_sim_number(s['phone_number']))}</code> ({esc(s['tier_label'])})"
+            for s in user_sims
+        )
+        sims_block = f"\n\n<b>📱 سیم‌کارت‌های ثبت‌شده شما ({len(user_sims)}):</b>\n<blockquote>{sim_lines}</blockquote>"
+
     await message.answer(
         "<b>👤 حساب کاربری و دارایی DotOne</b>\n\n"
         f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
@@ -84,6 +85,7 @@ async def handle_profile(message: Message, state: FSMContext) -> None:
         f"💎 <b>دارایی ارز دوتو (DOTO):</b> معادل <b>{balance:.2f} USDT</b>\n"
         f"🎁 <b>سود ۹٪ خرید بالای ۱۰۰ دلار:</b> <b>{bonus:.2f} USDT</b>\n"
         f"💰 <b>مجموع کل دارایی پنل:</b> معادل <b>{total_assets:.2f} USDT</b>"
+        f"{sims_block}"
     )
 
 

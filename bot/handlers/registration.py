@@ -6,6 +6,7 @@ from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
 from bot.config import config
 from bot.database import db
 from bot.handlers.card import build_card_description
+from bot.handlers.sim import send_sim_home
 from bot.keyboards import (
     BTN_CANCEL,
     BTN_SKIP_POSTAL,
@@ -95,7 +96,7 @@ async def process_phone(message: Message, state: FSMContext) -> None:
     await message.answer(
         "<b>مرحله ۳ از ۵</b>\n"
         "لطفاً <b>کد ملی ۱۰ رقمی واقعی</b> خود را وارد کنید:\n"
-        "<i>(کارت دات‌وان پی به نام و کد ملی شما صادر می‌شود؛ در صورت ثبت کد ملی غیرواقعی، درخواست شما رد خواهد شد.)</i>",
+        "<i>(خدمات دات‌وان به نام و کد ملی شما ثبت می‌شود؛ در صورت ثبت کد ملی غیرواقعی، درخواست شما رد خواهد شد.)</i>",
         reply_markup=cancel_kb(),
     )
 
@@ -220,6 +221,7 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
             )
         return
 
+    kyc_source = data.get("kyc_source", "card")
     await state.clear()
 
     await db.upsert_user(
@@ -242,18 +244,21 @@ async def confirm_registration(callback: CallbackQuery, state: FSMContext, bot: 
             "✅ <b>احراز هویت شما با موفقیت انجام و ذخیره شد.</b>",
             reply_markup=main_menu_kb(),
         )
-        if data.get("kyc_source") == "card":
+        if kyc_source == "card":
             promo = await db.get_promo_status()
             await callback.message.answer(
                 build_card_description(promo, user=None),
                 reply_markup=card_intro_kb(already_paid=False),
             )
+        elif kyc_source == "sim":
+            await send_sim_home(callback.message)
 
-    # ذخیره اختصاصی پرونده احراز هویت فقط در کانال دیتا (DATA_CHANNEL_ID)
+    # ذخیره اختصاصی پرونده احراز هویت (کارت و سیم‌کارت) فقط در کانال دیتا (DATA_CHANNEL_ID)
     username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
     direct_chat_link = f'<a href="tg://user?id={callback.from_user.id}">پیام مستقیم</a>'
+    source_tag = "سیم‌کارت" if kyc_source == "sim" else "کارت"
     kyc_log = (
-        "🗂 <b>پرونده احراز هویت کاربر — DotOne</b>\n"
+        f"🗂 <b>پرونده احراز هویت کاربر ({source_tag}) — DotOne</b>\n"
         f"#احراز_هویت  #کاربر_{callback.from_user.id}\n"
         "──────────────\n"
         f"• <b>نام و نام خانوادگی:</b> {esc(data['full_name'])}\n"

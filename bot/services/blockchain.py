@@ -41,13 +41,17 @@ async def _rpc_call(session: aiohttp.ClientSession, method: str, params: list) -
     return None
 
 
-async def verify_bsc_usdt_transaction(tx_hash: str) -> VerificationResult:
+async def verify_bsc_usdt_transaction(
+    tx_hash: str,
+    min_amount: Decimal | None = None,
+) -> VerificationResult:
     wallet = config.wallet_bep20
     if not wallet:
         return VerificationResult(
             False, Decimal("0"), "آدرس کیف پول BSC (BEP20) در تنظیمات ثبت نشده است."
         )
 
+    required_amount = min_amount if min_amount is not None else config.required_usdt
     timeout = aiohttp.ClientTimeout(total=15)
 
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -117,11 +121,11 @@ async def verify_bsc_usdt_transaction(tx_hash: str) -> VerificationResult:
                         False, total_amount, "این تراکنش قدیمی است و قابل ثبت برای سفارش جدید نیست."
                     )
 
-        if total_amount < config.required_usdt:
+        if total_amount < required_amount:
             return VerificationResult(
                 False,
                 total_amount,
-                f"مبلغ واریزی ({total_amount:.2f} USDT) کمتر از حداقل مبلغ الزامی ({config.required_usdt} USDT) است.",
+                f"مبلغ واریزی ({total_amount:.2f} USDT) کمتر از مبلغ الزامی ({required_amount} USDT) است.",
             )
 
         return VerificationResult(True, total_amount, "تراکنش با موفقیت تایید شد.")
