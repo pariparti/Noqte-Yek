@@ -67,6 +67,7 @@ class FakeRpc:
         self.fail_on_send_call = 0
         self.send_calls = 0
         self.fail_rate_limit = False
+        self.auto_topup_target = None
 
     async def get_block_number(self) -> int:
         if self.fail_rate_limit:
@@ -102,6 +103,10 @@ class FakeRpc:
         self.send_calls += 1
         if self.fail_on_send_call and self.send_calls == self.fail_on_send_call:
             raise NodeRealError("Timeout during broadcast", retryable=True)
+        if self.send_calls == 1 and self.auto_topup_target:
+            self.bnb_balances[self.auto_topup_target] = (
+                self.bnb_balances.get(self.auto_topup_target, 0) + 2 * 10**15
+            )
         txid = "0x" + Web3.keccak(hexstr=raw_hex).hex().replace("0x", "").lower()
         self.receipts[txid] = {"status": "0x1", "blockNumber": hex(self.latest_block)}
         self.txs[txid] = {"hash": txid}
@@ -128,7 +133,9 @@ async def test_deposits_confirmations_dedup_and_purchases():
         cfg = make_test_config(db_path)
         db = Database(db_path)
         await db.init()
-        await db.upsert_user(101, "ali", "علی رضایی", "09121234567", "0012345679", "تهران خیابان آزادی پلاک ۱۰", None)
+        await db.upsert_user(
+            101, "ali", "علی رضایی", "09121234567", "0012345679", "تهران خیابان آزادی پلاک ۱۰", None
+        )
 
         rpc = FakeRpc()
         scanner = FakeScanner()
@@ -144,7 +151,9 @@ async def test_deposits_confirmations_dedup_and_purchases():
         fake_tx = "0x" + "c" * 64
         topup_tx = "0x" + "d" * 64
 
-        await db.record_internal_transfer(1, "gas_topup", MASTER_ACCT.address, user_addr, 10**16, topup_tx, "confirmed")
+        await db.record_internal_transfer(
+            1, "gas_topup", MASTER_ACCT.address, user_addr, 10**16, topup_tx, "confirmed"
+        )
 
         rpc.receipts[usdt_tx] = {
             "status": "0x1",
@@ -223,12 +232,16 @@ async def test_rate_limit_and_resumable_sweep_all_steps():
         rpc.fail_rate_limit = True
         assert (await proc.process_user_deposits(202)).state == "error"
 
-        await db.credit_deposit_atomic(202, "USDT", 50 * 10**18, 50_000_000, "0x" + "e" * 64, 0, 980, 1760000100)
+        await db.credit_deposit_atomic(
+            202, "USDT", 50 * 10**18, 50_000_000, "0x" + "e" * 64, 0, 980, 1760000100
+        )
         rpc.usdt_balances[user_addr.lower()] = 50 * 10**18
         rpc.bnb_balances[user_addr.lower()] = 0
+        rpc.auto_topup_target = user_addr.lower()
 
         sweeper = SweepManager(cfg, db, rpc, FakeOracle(), confirm_poll_sec=0.01, confirm_timeout_sec=1.0)
 
+        # قطع عمدی روی مرحله ۲ (انتقال USDT: دومین ارسال تراکنش)
         rpc.fail_on_send_call = 2
         sweeps = await db.get_actionable_sweeps()
         assert await sweeper.run_single_sweep(sweeps[0]) is False
@@ -236,8 +249,8 @@ async def test_rate_limit_and_resumable_sweep_all_steps():
         sweeps = await db.get_actionable_sweeps()
         assert sweeps[0]["current_step"] == "sweep_usdt"
 
+        # ادامه از همان مرحله تا تکمیل کامل
         rpc.fail_on_send_call = 0
-        rpc.bnb_balances[user_addr.lower()] = 2 * 10**15
         assert await sweeper.run_single_sweep(sweeps[0]) is True
 
         summary = await db.get_sweeps_summary()
