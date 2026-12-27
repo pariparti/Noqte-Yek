@@ -14,19 +14,17 @@ from aiogram.types import (
 
 from bot.config import config
 from bot.database import db
-from bot.keyboards import BTN_SIM, MAIN_MENU_BUTTONS, cancel_kb, main_menu_kb
-from bot.services.blockchain import verify_bsc_usdt_transaction
+from bot.keyboards import BTN_SIM, MAIN_MENU_BUTTONS, cancel_kb
+from bot.services.price_feed import format_usd_micro
 from bot.services.sim_catalog import NORMAL_LABEL, VIP_LABEL, format_sim_number
 from bot.states import RegistrationStates, SimStates
-from bot.utils import esc, extract_tx_hash, normalize_digits
+from bot.utils import esc, normalize_digits
 
 logger = logging.getLogger(__name__)
 router = Router()
 
-NETWORK_DISPLAY = "BSC (BEP20)"
 PAGE_SIZE = 10
 VALID_SORTS = {"rond", "price_asc", "price_desc"}
-
 SORT_TITLES = {
     "rond": "رندی و کیفیت",
     "price_asc": "ارزان‌ترین",
@@ -39,6 +37,10 @@ def _fmt_price(val: float | Decimal) -> str:
     if d == d.to_integral_value():
         return f"{int(d):,}"
     return f"{d:,.2f}"
+
+
+def _price_to_micro(val: float | Decimal) -> int:
+    return int((Decimal(str(val)) * Decimal("1000000")).to_integral_value())
 
 
 async def _safe_edit(message: Message, text: str, reply_markup=None) -> None:
@@ -64,12 +66,7 @@ def _sim_home_kb(counts: dict) -> InlineKeyboardMarkup:
                     callback_data="sim:list:normal:1:price_asc",
                 )
             ],
-            [
-                InlineKeyboardButton(
-                    text="🔍 جستجوی ۴ رقم آخر دلخواه",
-                    callback_data="sim:search",
-                )
-            ],
+            [InlineKeyboardButton(text="🔍 جستجوی ۴ رقم آخر دلخواه", callback_data="sim:search")],
         ]
     )
 
@@ -78,12 +75,12 @@ def _build_home_text(counts: dict) -> str:
     return (
         "<b>📱 سیم‌کارت اختصاصی دات‌وان | پیش‌شماره <code>0999-772</code></b>\n\n"
         "<blockquote>سیم‌کارت‌های دات‌وان با پیش‌شماره خاص <b>0999772</b> در دو دسته <b>VIP++</b> و "
-        "<b>اعتباری معمولی</b> عرضه می‌شوند. انتخاب شماره، پرداخت ارزی و ثبت مالکیت به‌صورت شفاف و مستقیم انجام می‌شود.</blockquote>\n\n"
+        "<b>اعتباری معمولی</b> عرضه می‌شوند. پرداخت به‌صورت آنی از موجودی دلاری کیف پول شما انجام می‌شود.</blockquote>\n\n"
         "📌 <b>وضعیت موجودی و شرایط:</b>\n"
-        f"• <b>{VIP_LABEL}:</b> {counts['rond']} شماره موجود <i>(۵۰۰ تا ۱۰٬۰۰۰ تتر)</i>\n"
-        f"• <b>{NORMAL_LABEL}:</b> {counts['normal']} شماره موجود <i>(۲۰ تا ۲۰۰ تتر)</i>\n"
-        f"• <b>شبکه پرداخت:</b> تتر (USDT) روی <code>{NETWORK_DISPLAY}</code>\n"
-        "• <b>هماهنگی تحویل:</b> حداکثر طی <b>۷۲ ساعت</b> پس از تایید تراکنش\n\n"
+        f"• <b>{VIP_LABEL}:</b> {counts['rond']} شماره موجود <i>(۵۰۰ تا ۱۰٬۰۰۰ دلار)</i>\n"
+        f"• <b>{NORMAL_LABEL}:</b> {counts['normal']} شماره موجود <i>(۲۰ تا ۲۰۰ دلار)</i>\n"
+        "• <b>شارژ کیف پول:</b> USDT (BEP20) یا BNB روی شبکه BSC\n"
+        "• <b>هماهنگی تحویل:</b> حداکثر طی <b>۷۲ ساعت</b> پس از ثبت سفارش\n\n"
         "دسته مورد نظرتان را انتخاب کنید:"
     )
 
@@ -94,9 +91,8 @@ async def send_sim_home(message: Message) -> None:
 
 
 def _render_telegram_table(items: list[dict], start_index: int) -> str:
-    """جدول استاندارد مونو‌اسپیس تلگرام (۳۲ کاراکتر، هم‌تراز در موبایل و دسکتاپ)."""
     lines = [
-        "#  |    NUMBER     |  USDT  |PTS",
+        "#  |    NUMBER     |  USD   |PTS",
         "---+---------------+--------+---",
     ]
     for offset, sim in enumerate(items, start=start_index):
@@ -107,41 +103,27 @@ def _render_telegram_table(items: list[dict], start_index: int) -> str:
     return "\n".join(lines)
 
 
-def _build_list_view(
-    category: str,
-    page: int,
-    sort_by: str,
-    items: list[dict],
-    total_items: int,
-) -> tuple[str, InlineKeyboardMarkup]:
+def _build_list_view(category: str, page: int, sort_by: str, items: list[dict], total_items: int) -> tuple[str, InlineKeyboardMarkup]:
     total_pages = max(1, math.ceil(total_items / PAGE_SIZE))
     page = max(1, min(page, total_pages))
-
-    is_vip = category == "rond"
-    title = "💎 سیم‌کارت‌های VIP++ دات‌وان" if is_vip else "📱 سیم‌کارت‌های اعتباری معمولی دات‌وان"
+    title = "💎 سیم‌کارت‌های VIP++ دات‌وان" if category == "rond" else "📱 سیم‌کارت‌های اعتباری معمولی دات‌وان"
 
     if not items:
-        text = (
-            f"<b>{title}</b>\n\n"
-            "<blockquote>در حال حاضر تمام شماره‌های این دسته به فروش رسیده‌اند.</blockquote>"
+        return (
+            f"<b>{title}</b>\n\n<blockquote>در حال حاضر تمام شماره‌های این دسته به فروش رسیده‌اند.</blockquote>",
+            InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="sim:home")]]),
         )
-        kb = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت به بخش سیم‌کارت", callback_data="sim:home")]]
-        )
-        return text, kb
 
     start_idx = (page - 1) * PAGE_SIZE + 1
     table_block = _render_telegram_table(items, start_idx)
-
     text = (
         f"<b>{title}</b>\n"
         f"<i>صفحه {page} از {total_pages} • موجودی: {total_items} شماره • چیدمان: {SORT_TITLES[sort_by]}</i>\n\n"
         f"<pre>{table_block}</pre>\n"
-        "<i>راهنمای جدول: ردیف (#) | شماره | قیمت (USDT) | امتیاز رندی و کیفیت (PTS)</i>\n"
+        "<i>راهنمای جدول: ردیف (#) | شماره | قیمت (USD) | امتیاز رندی و کیفیت (PTS)</i>\n"
         "برای خرید، شماره مورد نظرتان را از دکمه‌های زیر انتخاب کنید:"
     )
 
-    # چیدمان دکمه‌های انتخاب به‌صورت ۲ ستونه منظم و بدون شلوغی
     rows: list[list[InlineKeyboardButton]] = []
     pair_row: list[InlineKeyboardButton] = []
     for offset, sim in enumerate(items, start=start_idx):
@@ -158,43 +140,27 @@ def _build_list_view(
     if pair_row:
         rows.append(pair_row)
 
-    # ردیف صفحه‌بندی
     nav_row: list[InlineKeyboardButton] = []
     if page > 1:
-        nav_row.append(
-            InlineKeyboardButton(text="◀️ قبلی", callback_data=f"sim:list:{category}:{page - 1}:{sort_by}")
-        )
+        nav_row.append(InlineKeyboardButton(text="◀️ قبلی", callback_data=f"sim:list:{category}:{page - 1}:{sort_by}"))
     nav_row.append(InlineKeyboardButton(text=f"📄 {page} / {total_pages}", callback_data="sim:noop"))
     if page < total_pages:
-        nav_row.append(
-            InlineKeyboardButton(text="بعدی ▶️", callback_data=f"sim:list:{category}:{page + 1}:{sort_by}")
-        )
+        nav_row.append(InlineKeyboardButton(text="بعدی ▶️", callback_data=f"sim:list:{category}:{page + 1}:{sort_by}"))
     rows.append(nav_row)
 
-    # نوار سه‌دکمه‌ای ساده و شفاف مرتب‌سازی (با تیک روی حالت فعال)
-    sort_row = [
-        InlineKeyboardButton(
-            text="✓ رندترین" if sort_by == "rond" else "رندترین",
-            callback_data=f"sim:list:{category}:1:rond",
-        ),
-        InlineKeyboardButton(
-            text="✓ ارزان‌ترین" if sort_by == "price_asc" else "ارزان‌ترین",
-            callback_data=f"sim:list:{category}:1:price_asc",
-        ),
-        InlineKeyboardButton(
-            text="✓ گران‌ترین" if sort_by == "price_desc" else "گران‌ترین",
-            callback_data=f"sim:list:{category}:1:price_desc",
-        ),
-    ]
-    rows.append(sort_row)
-
+    rows.append(
+        [
+            InlineKeyboardButton(text="✓ رندترین" if sort_by == "rond" else "رندترین", callback_data=f"sim:list:{category}:1:rond"),
+            InlineKeyboardButton(text="✓ ارزان‌ترین" if sort_by == "price_asc" else "ارزان‌ترین", callback_data=f"sim:list:{category}:1:price_asc"),
+            InlineKeyboardButton(text="✓ گران‌ترین" if sort_by == "price_desc" else "گران‌ترین", callback_data=f"sim:list:{category}:1:price_desc"),
+        ]
+    )
     rows.append(
         [
             InlineKeyboardButton(text="🔍 جستجو", callback_data="sim:search"),
             InlineKeyboardButton(text="🔙 بازگشت", callback_data="sim:home"),
         ]
     )
-
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -202,19 +168,16 @@ def _build_list_view(
 async def handle_sim_entry(message: Message, state: FSMContext) -> None:
     await state.clear()
     user = await db.get_user(message.from_user.id)
-
     if not user:
         await state.set_state(RegistrationStates.full_name)
         await state.update_data(kyc_source="sim")
         await message.answer(
             "<b>احراز هویت برای خرید سیم‌کارت دات‌وان</b>\n\n"
             "<blockquote>برای ثبت سند و صدور سیم‌کارت اختصاصی دات‌وان (<code>0999-772</code>)، لازم است فقط یک‌بار اطلاعات هویتی خود را ثبت کنید (کمتر از ۱ دقیقه).</blockquote>\n\n"
-            "<b>مرحله ۱ از ۵</b>\n"
-            "لطفاً <b>نام و نام خانوادگی</b> خود را به صورت کامل وارد کنید:",
+            "<b>مرحله ۱ از ۵</b>\nلطفاً <b>نام و نام خانوادگی</b> خود را به صورت کامل وارد کنید:",
             reply_markup=cancel_kb(),
         )
         return
-
     await send_sim_home(message)
 
 
@@ -236,23 +199,14 @@ async def cb_sim_home(callback: CallbackQuery, state: FSMContext) -> None:
 async def cb_sim_list(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     parts = callback.data.split(":")
-    if len(parts) != 5:
+    if len(parts) != 5 or parts[2] not in ("rond", "normal"):
         await callback.answer("درخواست نامعتبر است.", show_alert=True)
         return
 
     category = parts[2]
-    if category not in ("rond", "normal"):
-        await callback.answer("دسته‌بندی نامعتبر است.", show_alert=True)
-        return
-
-    try:
-        page = max(1, int(parts[3]))
-    except ValueError:
-        page = 1
-
+    page = max(1, int(parts[3])) if parts[3].isdigit() else 1
     sort_by = parts[4] if parts[4] in VALID_SORTS else "rond"
     items, total_items = await db.get_sim_page(category, page, PAGE_SIZE, sort_by)
-
     total_pages = max(1, math.ceil(total_items / PAGE_SIZE))
     if page > total_pages:
         page = total_pages
@@ -266,18 +220,16 @@ async def cb_sim_list(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "sim:search")
 async def cb_sim_search(callback: CallbackQuery, state: FSMContext) -> None:
-    user = await db.get_user(callback.from_user.id)
-    if not user:
+    if not await db.get_user(callback.from_user.id):
         await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
         return
-
     await state.set_state(SimStates.waiting_search)
     await callback.answer()
     if isinstance(callback.message, Message):
         await _safe_edit(
             callback.message,
             "<b>🔍 جستجوی شماره سیم‌کارت دات‌وان</b>\n\n"
-            "<blockquote>بخشی از <b>۴ رقم آخر</b> دلخواه خود را بفرستید (مثلاً <code>77</code>، <code>20</code> یا <code>1234</code>) تا شماره‌های موجود مرتبط نمایش داده شوند.</blockquote>",
+            "<blockquote>بخشی از <b>۴ رقم آخر</b> دلخواه خود را بفرستید (مثلاً <code>77</code>، <code>20</code> یا <code>1234</code>).</blockquote>",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت", callback_data="sim:home")]]
             ),
@@ -297,11 +249,9 @@ async def process_sim_search(message: Message, state: FSMContext) -> None:
 
     results = await db.search_available_sims(digits, limit=10)
     await state.clear()
-
     if not results:
         await message.answer(
-            f"❌ شماره موجودی با الگوی <code>{esc(digits)}</code> در ۴ رقم آخر پیدا نشد.\n"
-            "می‌توانید عدد دیگری جستجو کنید یا از لیست کامل شماره‌ها انتخاب نمایید:",
+            f"❌ شماره موجودی با الگوی <code>{esc(digits)}</code> در ۴ رقم آخر پیدا نشد.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [InlineKeyboardButton(text="🔍 جستجوی مجدد", callback_data="sim:search")],
@@ -317,17 +267,13 @@ async def process_sim_search(message: Message, state: FSMContext) -> None:
     for idx, sim in enumerate(results, start=1):
         pretty = format_sim_number(sim["phone_number"])
         pair_row.append(
-            InlineKeyboardButton(
-                text=f"{idx:02d}) {pretty}",
-                callback_data=f"sim:view:{sim['id']}:{sim['category']}:1:rond",
-            )
+            InlineKeyboardButton(text=f"{idx:02d}) {pretty}", callback_data=f"sim:view:{sim['id']}:{sim['category']}:1:rond")
         )
         if len(pair_row) == 2:
             rows.append(pair_row)
             pair_row = []
     if pair_row:
         rows.append(pair_row)
-
     rows.append(
         [
             InlineKeyboardButton(text="🔍 جستجوی جدید", callback_data="sim:search"),
@@ -337,8 +283,7 @@ async def process_sim_search(message: Message, state: FSMContext) -> None:
 
     await message.answer(
         f"<b>🔍 نتایج جستجو برای <code>{esc(digits)}</code> ({len(results)} مورد)</b>\n\n"
-        f"<pre>{table_block}</pre>\n"
-        "برای خرید، شماره مورد نظرتان را از دکمه‌های زیر لمس کنید:",
+        f"<pre>{table_block}</pre>\nبرای خرید، شماره مورد نظرتان را انتخاب کنید:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
 
@@ -371,19 +316,16 @@ async def cb_sim_view(callback: CallbackQuery, state: FSMContext) -> None:
         "<b>📱 مشخصات سیم‌کارت دات‌وان</b>\n\n"
         "<blockquote>"
         f"• <b>شماره خط:</b> <code>{esc(pretty)}</code>\n"
-        f"• <b>نسخه بدون خط تیره:</b> <code>{esc(sim['phone_number'])}</code>\n"
         f"• <b>دسته‌بندی:</b> {cat_label}\n"
         f"• <b>امتیاز رندی و کیفیت:</b> {score} از ۱۰۰\n"
-        f"• <b>قیمت نهایی:</b> <b>{price_str} تتر (USDT)</b>"
+        f"• <b>قیمت نهایی:</b> <b>${price_str}</b>"
         "</blockquote>\n\n"
-        f"🌐 <b>شبکه پرداخت:</b> <code>{NETWORK_DISPLAY}</code>\n"
-        "📞 <b>تحویل و ثبت سند:</b> ارتباط کارشناسان حداکثر طی <b>۷۲ ساعت</b> پس از تایید پرداخت.\n\n"
-        "برای رزرو قطعی و دریافت آدرس کیف پول، دکمه زیر را لمس کنید:"
+        "📞 <b>تحویل و ثبت سند:</b> ارتباط کارشناسان حداکثر طی <b>۷۲ ساعت</b> پس از خرید.\n"
+        "برای خرید آنی از موجودی کیف پول دلاری خود، دکمه زیر را لمس کنید:"
     )
-
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=f"💳 خرید این شماره ({price_str} USDT)", callback_data=f"sim:buy:{sim_id}")],
+            [InlineKeyboardButton(text=f"💳 خرید این شماره (${price_str})", callback_data=f"sim:buy:{sim_id}")],
             [InlineKeyboardButton(text="🔙 بازگشت به جدول شماره‌ها", callback_data=f"sim:list:{back_cat}:{back_page}:{back_sort}")],
         ]
     )
@@ -394,14 +336,8 @@ async def cb_sim_view(callback: CallbackQuery, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("sim:buy:"))
 async def cb_sim_buy(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
-    user = await db.get_user(callback.from_user.id)
-    if not user:
+    if not await db.get_user(callback.from_user.id):
         await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
-        return
-
-    wallet = config.wallet_bep20
-    if not wallet:
-        await callback.answer("آدرس کیف پول BSC (BEP20) هنوز تنظیم نشده است.", show_alert=True)
         return
 
     parts = callback.data.split(":")
@@ -415,186 +351,142 @@ async def cb_sim_buy(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("متاسفانه این شماره لحظاتی پیش فروخته شد.", show_alert=True)
         return
 
-    await state.set_state(SimStates.waiting_tx_hash)
-    await state.update_data(sim_id=sim_id)
     await callback.answer()
-
     pretty = format_sim_number(sim["phone_number"])
-    price_str = _fmt_price(sim["price_usdt"])
+    price_micro = _price_to_micro(sim["price_usdt"])
+    balance_micro = await db.get_user_usd_balance_micro(callback.from_user.id)
     cat_label = VIP_LABEL if sim["category"] == "rond" else NORMAL_LABEL
 
-    text = (
-        f"<b>🌐 فاکتور پرداخت سیم‌کارت — شبکه {NETWORK_DISPLAY}</b>\n\n"
-        "<blockquote>"
-        f"• <b>شماره انتخابی:</b> <code>{esc(pretty)}</code> ({cat_label})\n"
-        f"• <b>مبلغ دقیق قابل واریز:</b> <code>{price_str}</code> USDT\n"
-        f"• <b>شبکه انتقال (الزامی):</b> <code>{NETWORK_DISPLAY}</code>"
-        "</blockquote>\n\n"
-        "<b>آدرس کیف پول (برای کپی لمس کنید):</b>\n"
-        f"<code>{esc(wallet)}</code>\n\n"
-        "⚠️ <b>مراحل تکمیل خرید:</b>\n"
-        f"۱) کارمزد برداشت صرافی را جداگانه در نظر بگیرید تا دقیقاً <b>{price_str} USDT</b> روی شبکه <b>{NETWORK_DISPLAY}</b> واریز شود.\n"
-        "۲) پس از واریز، <b>کد پیگیری تراکنش (TXID / Hash)</b> یا لینک BscScan را همین‌جا ارسال کنید تا سیستم به‌صورت خودکار خرید شما را ثبت کند."
-    )
+    if balance_micro < price_micro:
+        shortfall = price_micro - balance_micro
+        text = (
+            "<b>📱 فاکتور خرید سیم‌کارت دات‌وان</b>\n\n"
+            "<blockquote>"
+            f"• <b>شماره انتخابی:</b> <code>{esc(pretty)}</code> ({cat_label})\n"
+            f"• <b>قیمت شماره:</b> <b>${format_usd_micro(price_micro)}</b>\n"
+            f"• <b>موجودی فعلی کیف پول:</b> <b>${format_usd_micro(balance_micro)}</b>\n"
+            f"• <b>کسری موجودی:</b> <b>${format_usd_micro(shortfall)}</b>"
+            "</blockquote>\n\n"
+            "ابتدا کیف پول اختصاصی خود را با <b>USDT (BEP20)</b> یا <b>BNB</b> شارژ کنید و سپس خرید را نهایی نمایید:"
+        )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="💰 شارژ کیف پول (USDT / BNB)", callback_data="dep:open")],
+                [InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data=f"sim:list:{sim['category']}:1:rond")],
+            ]
+        )
+    else:
+        text = (
+            "<b>📱 تایید نهایی خرید سیم‌کارت دات‌وان</b>\n\n"
+            "<blockquote>"
+            f"• <b>شماره انتخابی:</b> <code>{esc(pretty)}</code> ({cat_label})\n"
+            f"• <b>مبلغ قابل کسر:</b> <b>${format_usd_micro(price_micro)}</b>\n"
+            f"• <b>موجودی فعلی شما:</b> <b>${format_usd_micro(balance_micro)}</b>\n"
+            f"• <b>موجودی پس از خرید:</b> <b>${format_usd_micro(balance_micro - price_micro)}</b>"
+            "</blockquote>\n\n"
+            "آیا خرید قطعی این شماره از موجودی حساب شما تایید است؟"
+        )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text=f"✅ تایید و پرداخت (${format_usd_micro(price_micro)})", callback_data=f"sim:confirm:{sim_id}")],
+                [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"sim:list:{sim['category']}:1:rond")],
+            ]
+        )
 
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 انتخاب شماره دیگر", callback_data=f"sim:list:{sim['category']}:1:rond")],
-            [InlineKeyboardButton(text="❌ انصراف", callback_data="sim:cancel")],
-        ]
-    )
     if isinstance(callback.message, Message):
         await _safe_edit(callback.message, text, reply_markup=kb)
 
 
-@router.callback_query(F.data == "sim:cancel")
-async def cb_sim_cancel(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
-    await callback.answer("فرآیند خرید سیم‌کارت لغو شد.")
-    if isinstance(callback.message, Message):
-        await _safe_edit(
-            callback.message,
-            "فرآیند خرید سیم‌کارت لغو شد. هر زمان مایل بودید می‌توانید مجدداً از منوی پایین اقدام کنید.",
-        )
-
-
-@router.message(SimStates.waiting_tx_hash, ~F.text.in_(MAIN_MENU_BUTTONS))
-async def process_sim_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None:
-    if not message.text:
-        await message.answer("لطفاً شناسه تراکنش (TXID) را به صورت متن ارسال کنید.")
+@router.callback_query(F.data.startswith("sim:confirm:"))
+async def cb_sim_confirm(callback: CallbackQuery, bot: Bot) -> None:
+    user_id = callback.from_user.id
+    user = await db.get_user(user_id)
+    if not user:
+        await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
         return
 
-    data = await state.get_data()
-    sim_id = data.get("sim_id")
-    if not sim_id:
-        await state.clear()
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not parts[2].isdigit():
+        await callback.answer("شناسه نامعتبر است.", show_alert=True)
         return
 
-    sim = await db.get_sim_by_id(int(sim_id))
+    sim_id = int(parts[2])
+    sim = await db.get_sim_by_id(sim_id)
     if not sim or sim["status"] != "available":
-        await state.clear()
-        await message.answer(
-            "⚠️ این شماره لحظاتی پیش توسط کاربر دیگری خریداری شد.\n"
-            "در صورت واریز وجه، کد تراکنش شما استفاده نشده است؛ می‌توانید شماره دیگری انتخاب کنید یا با پشتیبانی در ارتباط باشید.",
-            reply_markup=main_menu_kb(),
-        )
+        await callback.answer("متاسفانه این شماره لحظاتی پیش فروخته شد.", show_alert=True)
         return
 
-    tx_hash = extract_tx_hash(message.text, "BEP20")
-    if not tx_hash:
-        await message.answer(
-            f"فرمت کد تراکنش (TXID) برای شبکه <b>{NETWORK_DISPLAY}</b> معتبر نیست.\n"
-            "لطفاً هش ۶۴ کاراکتری (شروع‌شونده با <code>0x</code>) یا لینک BscScan را ارسال کنید."
-        )
-        return
-
-    if await db.is_tx_used(tx_hash):
-        await message.answer("این تراکنش قبلاً در سیستم ثبت و استفاده شده است.")
-        return
-
-    required_price = Decimal(str(sim["price_usdt"]))
-    status_msg = await message.answer(f"⏳ در حال استعلام خودکار تراکنش از شبکه {NETWORK_DISPLAY}...")
-    result = await verify_bsc_usdt_transaction(tx_hash, min_amount=required_price)
-
-    if not result.ok:
-        await _safe_edit(status_msg, f"❌ {esc(result.message)}")
-        return
-
-    payment_info = await db.record_verified_sim_payment(
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        sim_id=int(sim_id),
-        tx_hash=tx_hash,
-        network=NETWORK_DISPLAY,
-        amount_usdt=float(result.amount),
+    price_micro = _price_to_micro(sim["price_usdt"])
+    res = await db.purchase_sim_from_balance(
+        user_id=user_id,
+        username=callback.from_user.username,
+        sim_id=sim_id,
+        price_usd_micro=price_micro,
     )
-
-    if not payment_info["ok"]:
-        reason = payment_info.get("reason")
+    if not res["ok"]:
+        reason = res.get("reason")
         if reason == "already_sold":
-            await state.clear()
-            await _safe_edit(
-                status_msg,
-                "⚠️ این شماره لحظاتی پیش توسط کاربر دیگری ثبت شد. کد تراکنش شما مصرف نشده است؛ لطفاً شماره دیگری انتخاب کنید یا به پشتیبانی اطلاع دهید.",
-            )
+            await callback.answer("این شماره لحظاتی پیش توسط کاربر دیگری خریداری شد.", show_alert=True)
         else:
-            await _safe_edit(status_msg, "❌ این تراکنش قبلاً ثبت شده یا اطلاعات احراز هویت یافت نشد.")
+            await callback.answer("موجودی کیف پول شما کافی نیست.", show_alert=True)
         return
 
-    await state.clear()
-    user = await db.get_user(message.from_user.id)
+    await callback.answer("خرید سیم‌کارت با موفقیت ثبت شد!")
     pretty = format_sim_number(sim["phone_number"])
     cat_label = VIP_LABEL if sim["category"] == "rond" else NORMAL_LABEL
 
-    await _safe_edit(
-        status_msg,
-        "✅ <b>خرید سیم‌کارت دات‌وان شما با موفقیت ثبت و تایید شد!</b>\n\n"
-        "<blockquote>"
-        f"• <b>شماره خریداری‌شده:</b> <code>{esc(pretty)}</code>\n"
-        f"• <b>دسته‌بندی:</b> {cat_label}\n"
-        f"• <b>مبلغ تاییدشده:</b> <code>{result.amount:.2f}</code> USDT\n"
-        f"• <b>شبکه:</b> {NETWORK_DISPLAY}\n"
-        f"• <b>کد تراکنش:</b> <code>{esc(tx_hash)}</code>"
-        "</blockquote>\n\n"
-        "شماره شما در بخش <b>«👤 حساب کاربری و دارایی»</b> ثبت شد.\n\n"
-        "📞 <b>کارشناسان ما طی ۷۲ ساعت آینده جهت هماهنگی نهایی، ثبت مالکیت و تحویل سیم‌کارت با شما ارتباط خواهند گرفت.</b>",
-    )
-
-    # ارسال گزارش خرید سیم‌کارت منحصراً به کانال «خریداران» (هرگز با کانال دیتا قاطی نمی‌شود)
-    if user:
-        username_str = f"@{esc(user['username'])}" if user.get("username") else "ندارد"
-        direct_chat_link = f'<a href="tg://user?id={user["user_id"]}">پیام مستقیم به خریدار</a>'
-
-        buyer_log = (
-            "📱 <b>خریدار تاییدشده — سیم‌کارت دات‌وان</b>\n"
-            f"#خریدار_سیمکارت  #کاربر_{user['user_id']}\n"
-            "──────────────\n"
-            "<b>📊 جزئیات سیم‌کارت و خلاصه مالی:</b>\n"
+    if isinstance(callback.message, Message):
+        await _safe_edit(
+            callback.message,
+            "✅ <b>خرید سیم‌کارت دات‌وان شما با موفقیت ثبت و تایید شد!</b>\n\n"
+            "<blockquote>"
+            f"• <b>کد سفارش:</b> <code>{esc(res['order_ref'])}</code>\n"
             f"• <b>شماره خریداری‌شده:</b> <code>{esc(pretty)}</code>\n"
             f"• <b>دسته‌بندی:</b> {cat_label}\n"
-            f"• <b>قیمت مصوب شماره:</b> <code>{_fmt_price(sim['price_usdt'])}</code> USDT\n"
-            f"• <b>مبلغ واریزی تاییدشده:</b> <code>{result.amount:.2f}</code> USDT\n"
-            f"• <b>مجموع کل خریدهای این شخص:</b> <code>{payment_info['total_spent']:.2f}</code> USDT "
-            f"({payment_info['tx_count']} تراکنش)\n"
-            "──────────────\n"
-            "<b>👤 مشخصات و راه ارتباطی خریدار:</b>\n"
-            f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
-            f"• <b>آیدی تلگرام:</b> {username_str} | {direct_chat_link}\n"
-            f"• <b>آیدی عددی:</b> <code>{user['user_id']}</code>\n"
-            f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
-            f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
-            f"• <b>آدرس منزل:</b> {esc(user['address'])}\n"
-            f"• <b>کد پستی:</b> {esc(user['postal_code']) or 'ثبت نشده'}\n"
-            "──────────────\n"
-            "<b>🔗 جزئیات تراکنش:</b>\n"
-            f"• <b>شبکه:</b> {NETWORK_DISPLAY}\n"
-            f"• <b>TXID:</b> <code>{esc(tx_hash)}</code>\n"
-            f'• <a href="https://bscscan.com/tx/{esc(tx_hash)}">مشاهده در BscScan</a>'
+            f"• <b>مبلغ پرداخت‌شده:</b> <code>${format_usd_micro(price_micro)}</code>\n"
+            f"• <b>باقیمانده کیف پول:</b> <code>${format_usd_micro(res['new_balance_micro'])}</code>"
+            "</blockquote>\n\n"
+            "شماره شما در بخش <b>«👤 حساب کاربری و دارایی»</b> ثبت شد.\n\n"
+            "📞 <b>کارشناسان ما طی ۷۲ ساعت آینده جهت هماهنگی نهایی، ثبت مالکیت و تحویل سیم‌کارت با شما ارتباط خواهند گرفت.</b>",
         )
 
-        sent_to_buyers = False
-        if config.buyers_channel_id:
-            try:
-                await bot.send_message(
-                    config.buyers_channel_id,
-                    buyer_log,
-                    link_preview_options=LinkPreviewOptions(is_disabled=True),
-                )
-                sent_to_buyers = True
-            except Exception as exc:
-                logger.error(
-                    "ارسال گزارش خرید سیم‌کارت به کانال خریداران (%s) ناموفق بود: %s",
-                    config.buyers_channel_id,
-                    exc,
-                )
+    username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
+    direct_chat_link = f'<a href="tg://user?id={user_id}">پیام مستقیم به خریدار</a>'
+    buyer_log = (
+        "📱 <b>خریدار تاییدشده — سیم‌کارت دات‌وان</b>\n"
+        f"#خریدار_سیمکارت  #کاربر_{user_id}\n"
+        "──────────────\n"
+        "<b>📊 جزئیات سیم‌کارت و خلاصه مالی:</b>\n"
+        f"• <b>کد سفارش:</b> <code>{esc(res['order_ref'])}</code>\n"
+        f"• <b>شماره خریداری‌شده:</b> <code>{esc(pretty)}</code> ({cat_label})\n"
+        f"• <b>مبلغ پرداخت‌شده:</b> <code>${format_usd_micro(price_micro)}</code>\n"
+        f"• <b>مجموع کل خریدهای این شخص:</b> <code>${res['total_spent']:.2f}</code> ({res['tx_count']} سفارش)\n"
+        "──────────────\n"
+        "<b>👤 مشخصات و راه ارتباطی خریدار:</b>\n"
+        f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
+        f"• <b>آیدی تلگرام:</b> {username_str} | {direct_chat_link}\n"
+        f"• <b>آیدی عددی:</b> <code>{user_id}</code>\n"
+        f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
+        f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
+        f"• <b>آدرس منزل:</b> {esc(user['address'])}\n"
+        f"• <b>کد پستی:</b> {esc(user['postal_code']) or 'ثبت نشده'}"
+    )
 
-        if not sent_to_buyers:
-            for admin_id in config.admin_ids:
-                try:
-                    await bot.send_message(
-                        admin_id,
-                        buyer_log,
-                        link_preview_options=LinkPreviewOptions(is_disabled=True),
-                    )
-                except Exception as exc:
-                    logger.warning("ارسال گزارش خرید سیم‌کارت به ادمین %s ناموفق بود: %s", admin_id, exc)
+    sent = False
+    if config.buyers_channel_id:
+        try:
+            await bot.send_message(
+                config.buyers_channel_id,
+                buyer_log,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            sent = True
+        except Exception as exc:
+            logger.error("ارسال گزارش خرید سیم‌کارت به کانال خریداران ناموفق بود: %s", exc)
+
+    if not sent:
+        for admin_id in config.admin_ids:
+            try:
+                await bot.send_message(admin_id, buyer_log, link_preview_options=LinkPreviewOptions(is_disabled=True))
+            except Exception:
+                pass

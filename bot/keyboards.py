@@ -8,6 +8,7 @@ from aiogram.types import (
 from bot.config import config
 
 BTN_CARD = "💳 کارت دات‌وان پی"
+BTN_DEPOSIT = "💰 کیف پول و واریز (USDT/BNB)"
 BTN_SIM = "📱 سیم‌کارت دات‌وان"
 BTN_MINER = "⛏️ ماینر دات‌وان"
 BTN_PROFILE = "👤 حساب کاربری و دارایی"
@@ -15,7 +16,7 @@ BTN_SUPPORT = "💬 پشتیبانی"
 BTN_CANCEL = "❌ انصراف"
 BTN_SKIP_POSTAL = "⏭ رد کردن (اختیاری)"
 
-MAIN_MENU_BUTTONS = {BTN_CARD, BTN_SIM, BTN_MINER, BTN_PROFILE, BTN_SUPPORT}
+MAIN_MENU_BUTTONS = {BTN_CARD, BTN_DEPOSIT, BTN_SIM, BTN_MINER, BTN_PROFILE, BTN_SUPPORT}
 
 
 def force_join_kb(channel_url: str) -> InlineKeyboardMarkup:
@@ -29,7 +30,7 @@ def force_join_kb(channel_url: str) -> InlineKeyboardMarkup:
 def main_menu_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=BTN_CARD)],
+            [KeyboardButton(text=BTN_CARD), KeyboardButton(text=BTN_DEPOSIT)],
             [KeyboardButton(text=BTN_SIM), KeyboardButton(text=BTN_MINER)],
             [KeyboardButton(text=BTN_PROFILE), KeyboardButton(text=BTN_SUPPORT)],
         ],
@@ -79,21 +80,12 @@ def confirm_registration_kb() -> InlineKeyboardMarkup:
 def card_intro_kb(already_paid: bool) -> InlineKeyboardMarkup:
     min_amount = config.required_usdt
     btn_text = (
-        f"➕ شارژ مجدد / سفارش جدید (حداقل {min_amount} USDT)"
+        f"➕ شارژ مجدد / سفارش جدید (حداقل ${min_amount})"
         if already_paid
-        else f"💳 درخواست و صدور کارت (حداقل {min_amount} USDT)"
+        else f"💳 درخواست و صدور کارت (حداقل ${min_amount})"
     )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=btn_text, callback_data="card_order")],
-        ]
-    )
-
-
-def payment_wait_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🔙 بازگشت به توضیحات کارت", callback_data="card_back")],
-            [InlineKeyboardButton(text="❌ انصراف", callback_data="card_cancel")],
         ]
     )

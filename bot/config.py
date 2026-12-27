@@ -2,6 +2,9 @@ import os
 from dataclasses import dataclass
 from decimal import Decimal
 from dotenv import load_dotenv
+from eth_account import Account
+from mnemonic import Mnemonic
+from web3 import Web3
 
 load_dotenv()
 
@@ -21,12 +24,7 @@ def _env_bool(key: str, default: bool) -> bool:
 
 
 def _parse_admin_ids(raw: str) -> set[int]:
-    result: set[int] = set()
-    for part in raw.split(","):
-        part = part.strip()
-        if part.isdigit():
-            result.add(int(part))
-    return result
+    return {int(p.strip()) for p in raw.split(",") if p.strip().isdigit()}
 
 
 def _parse_chat_id(raw: str) -> int | str:
@@ -56,7 +54,20 @@ class Config:
     data_channel_id: int | str
     buyers_channel_id: int | str
     support_username: str
-    wallet_bep20: str
+
+    # NodeReal & BSC deposit system
+    nodereal_api_key: str
+    bsc_network: str
+    hd_seed: str
+    master_wallet_address: str
+    master_wallet_private_key: str
+    usdt_contract: str
+    gas_topup_usd: Decimal
+    min_confirmations: int
+    min_deposit_usd_micro: int
+    low_master_bnb_wei: int
+
+    # Business rules
     required_usdt: Decimal
     bonus_min_usdt: Decimal
     bonus_rate_percent: Decimal
@@ -67,46 +78,120 @@ class Config:
     scheduled_broadcast_hour: int
     scheduled_broadcast_minute: int
     scheduled_broadcast_to_channel: bool
-    tx_max_age_hours: int
     db_path: str
 
+    @property
+    def rpc_url(self) -> str:
+        return f"https://{self.bsc_network}.nodereal.io/v1/{self.nodereal_api_key}"
 
-def load_config() -> Config:
-    token = _env_str("BOT_TOKEN")
-    if not token:
+    @property
+    def chain_id(self) -> int:
+        return 56 if self.bsc_network == "bsc-mainnet" else 97
+
+    @property
+    def explorer_tx_base(self) -> str:
+        if self.bsc_network == "bsc-mainnet":
+            return "https://bscscan.com/tx/"
+        return "https://testnet.bscscan.com/tx/"
+
+    @property
+    def is_testnet(self) -> bool:
+        return self.bsc_network == "bsc-testnet"
+
+    @property
+    def required_usdt_micro(self) -> int:
+        return int((self.required_usdt * Decimal("1000000")).to_integral_value())
+
+    @property
+    def bonus_min_usdt_micro(self) -> int:
+        return int((self.bonus_min_usdt * Decimal("1000000")).to_integral_value())
+
+
+def validate_deposit_config(cfg: Config) -> None:
+    """اعتبارسنجی کامل متغیرهای حیاتی در لحظه شروع سرویس بدون افشای کلیدها."""
+    if not cfg.bot_token:
         raise ValueError("متغیر BOT_TOKEN در فایل .env تنظیم نشده است.")
 
-    data_channel_id = _parse_chat_id(_env_str("DATA_CHANNEL_ID"))
-    buyers_channel_id = _parse_chat_id(
-        _env_str("BUYERS_CHANNEL_ID") or _env_str("ORDERS_CHANNEL_ID")
-    )
+    if not cfg.nodereal_api_key:
+        raise ValueError("متغیر NODEREAL_API_KEY در فایل .env تنظیم نشده است.")
 
-    promo_total_slots = max(1, int(_env_str("PROMO_TOTAL_SLOTS", "10000")))
-    promo_base_count = max(0, int(_env_str("PROMO_BASE_COUNT", "1500")))
+    if cfg.bsc_network not in {"bsc-mainnet", "bsc-testnet"}:
+        raise ValueError("متغیر BSC_NETWORK باید یکی از مقادیر bsc-mainnet یا bsc-testnet باشد.")
+
+    if not cfg.hd_seed or not Mnemonic("english").check(cfg.hd_seed):
+        raise ValueError("متغیر HD_SEED در .env خالی یا نامعتبر است (عبارت بازیابی انگلیسی BIP-39 لازم است).")
+
+    if not cfg.master_wallet_address or not Web3.is_address(cfg.master_wallet_address):
+        raise ValueError("متغیر MASTER_WALLET_ADDRESS نامعتبر است.")
+
+    if not cfg.master_wallet_private_key:
+        raise ValueError("متغیر MASTER_WALLET_PRIVATE_KEY در .env تنظیم نشده است.")
+
+    try:
+        derived_master = Account.from_key(cfg.master_wallet_private_key).address
+    except Exception as exc:
+        raise ValueError("فرمت MASTER_WALLET_PRIVATE_KEY نامعتبر است.") from exc
+
+    if derived_master.lower() != cfg.master_wallet_address.lower():
+        raise ValueError("کلید خصوصی MASTER_WALLET_PRIVATE_KEY با آدرس MASTER_WALLET_ADDRESS مطابقت ندارد.")
+
+    if not cfg.usdt_contract or not Web3.is_address(cfg.usdt_contract):
+        raise ValueError("آدرس قرارداد USDT_CONTRACT نامعتبر است.")
+
+    if cfg.gas_topup_usd <= 0:
+        raise ValueError("مقدار GAS_TOPUP_USD باید بزرگ‌تر از صفر باشد.")
+
+    if cfg.min_confirmations < 1:
+        raise ValueError("مقدار MIN_CONFIRMATIONS باید حداقل 1 باشد.")
+
+
+def load_config(validate_blockchain: bool = False) -> Config:
+    master_addr = _env_str("MASTER_WALLET_ADDRESS")
+    if master_addr and Web3.is_address(master_addr):
+        master_addr = Web3.to_checksum_address(master_addr)
+
+    usdt_addr = _env_str("USDT_CONTRACT", "0x55d398326f99059fF775485246999027B3197955")
+    if usdt_addr and Web3.is_address(usdt_addr):
+        usdt_addr = Web3.to_checksum_address(usdt_addr)
+
+    min_dep_usd = Decimal(_env_str("MIN_DEPOSIT_USD", "0.50"))
+    low_bnb = Decimal(_env_str("LOW_MASTER_BNB_ALERT", "0.02"))
     bc_hour, bc_minute = _parse_hhmm(_env_str("SCHEDULED_BROADCAST_TIME", "18:00"))
 
-    return Config(
-        bot_token=token,
+    cfg = Config(
+        bot_token=_env_str("BOT_TOKEN"),
         admin_ids=_parse_admin_ids(_env_str("ADMIN_IDS")),
         required_channel_id=_parse_chat_id(_env_str("REQUIRED_CHANNEL_ID")),
         required_channel_url=_env_str("REQUIRED_CHANNEL_URL"),
-        data_channel_id=data_channel_id,
-        buyers_channel_id=buyers_channel_id,
+        data_channel_id=_parse_chat_id(_env_str("DATA_CHANNEL_ID")),
+        buyers_channel_id=_parse_chat_id(_env_str("BUYERS_CHANNEL_ID") or _env_str("ORDERS_CHANNEL_ID")),
         support_username=_env_str("SUPPORT_USERNAME", "@DotOneSupport"),
-        wallet_bep20=_env_str("WALLET_BEP20"),
+        nodereal_api_key=_env_str("NODEREAL_API_KEY"),
+        bsc_network=_env_str("BSC_NETWORK", "bsc-mainnet"),
+        hd_seed=_env_str("HD_SEED"),
+        master_wallet_address=master_addr,
+        master_wallet_private_key=_env_str("MASTER_WALLET_PRIVATE_KEY"),
+        usdt_contract=usdt_addr,
+        gas_topup_usd=Decimal(_env_str("GAS_TOPUP_USD", "1")),
+        min_confirmations=int(_env_str("MIN_CONFIRMATIONS", "15")),
+        min_deposit_usd_micro=int((min_dep_usd * Decimal("1000000")).to_integral_value()),
+        low_master_bnb_wei=int((low_bnb * Decimal("1000000000000000000")).to_integral_value()),
         required_usdt=Decimal(_env_str("REQUIRED_USDT", "100")),
         bonus_min_usdt=Decimal(_env_str("BONUS_MIN_USDT", "150")),
         bonus_rate_percent=Decimal(_env_str("BONUS_RATE_PERCENT", "9")),
         bonus_deduct_base=_env_bool("BONUS_DEDUCT_BASE", True),
-        promo_total_slots=promo_total_slots,
-        promo_base_count=promo_base_count,
+        promo_total_slots=max(1, int(_env_str("PROMO_TOTAL_SLOTS", "10000"))),
+        promo_base_count=max(0, int(_env_str("PROMO_BASE_COUNT", "5000"))),
         scheduled_broadcast_enabled=_env_bool("SCHEDULED_BROADCAST_ENABLED", True),
         scheduled_broadcast_hour=bc_hour,
         scheduled_broadcast_minute=bc_minute,
         scheduled_broadcast_to_channel=_env_bool("SCHEDULED_BROADCAST_TO_CHANNEL", True),
-        tx_max_age_hours=int(_env_str("TX_MAX_AGE_HOURS", "24")),
         db_path=_env_str("DB_PATH", "dotone.db"),
     )
 
+    if validate_blockchain:
+        validate_deposit_config(cfg)
+    return cfg
 
-config = load_config()
+
+config = load_config(validate_blockchain=False)

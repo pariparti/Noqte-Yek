@@ -3,26 +3,17 @@ import logging
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, LinkPreviewOptions, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Message
 
 from bot.config import config
 from bot.database import db
-from bot.keyboards import (
-    BTN_CARD,
-    MAIN_MENU_BUTTONS,
-    cancel_kb,
-    card_intro_kb,
-    main_menu_kb,
-    payment_wait_kb,
-)
-from bot.services.blockchain import verify_bsc_usdt_transaction
-from bot.states import CardPaymentStates, RegistrationStates
-from bot.utils import esc, extract_tx_hash
+from bot.keyboards import BTN_CARD, cancel_kb, card_intro_kb
+from bot.services.price_feed import format_usd_micro
+from bot.states import RegistrationStates
+from bot.utils import esc
 
 logger = logging.getLogger(__name__)
 router = Router()
-
-NETWORK_DISPLAY = "BSC (BEP20)"
 
 
 def build_card_description(promo: dict, user: dict | None = None) -> str:
@@ -73,7 +64,7 @@ def build_card_description(promo: dict, user: dict | None = None) -> str:
         f"{promo_status_block}\n"
         "──────────────\n"
         "📌 <b>شرایط دریافت و شارژ کارت:</b>\n"
-        f"• حداقل واریز برای صدور کارت <b>{config.required_usdt} تتر (USDT)</b> روی شبکه <b>{NETWORK_DISPLAY}</b> است "
+        f"• حداقل مبلغ صدور کارت <b>${config.required_usdt}</b> است (شارژ کیف پول با USDT یا BNB روی شبکه BSC) "
         "و می‌توانید مبالغ بالاتری نیز واریز کنید.\n"
         "• تمام مبلغ پرداختی شما بلافاصله در قالب کوین دوتو (DOTO) در کارت شما شارژ می‌شود.\n"
         f"• <b>سود ویژه {config.bonus_rate_percent}٪ برای خریدهای بالای {config.required_usdt} دلار:</b> "
@@ -82,22 +73,23 @@ def build_card_description(promo: dict, user: dict | None = None) -> str:
     )
 
 
-def calculate_bonus(amount_usdt: Decimal) -> tuple[Decimal, Decimal]:
-    if amount_usdt < config.bonus_min_usdt:
-        return Decimal("0"), Decimal("0")
-
-    eligible_base = (
-        amount_usdt - config.required_usdt
+def calculate_bonus_micro(amount_usd_micro: int) -> tuple[int, int]:
+    """محاسبه دقیق صحیح (مبلغ مشمول سود، سود ۹ درصد) به میکرو‌دلار بدون float."""
+    if amount_usd_micro < config.bonus_min_usdt_micro:
+        return 0, 0
+    eligible_micro = (
+        amount_usd_micro - config.required_usdt_micro
         if config.bonus_deduct_base
-        else amount_usdt
+        else amount_usd_micro
     )
-    if eligible_base <= 0:
-        return Decimal("0"), Decimal("0")
-
-    bonus = ((eligible_base * config.bonus_rate_percent) / Decimal("100")).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
+    if eligible_micro <= 0:
+        return 0, 0
+    bonus_micro = int(
+        (Decimal(eligible_micro) * config.bonus_rate_percent / Decimal("100")).to_integral_value(
+            rounding=ROUND_HALF_UP
+        )
     )
-    return eligible_base.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), bonus
+    return eligible_micro, bonus_micro
 
 
 async def _safe_edit(message: Message, text: str, reply_markup=None) -> None:
@@ -116,7 +108,6 @@ async def _open_card_flow(message: Message, state: FSMContext, user_id: int) -> 
     if not user:
         await state.set_state(RegistrationStates.full_name)
         await state.update_data(kyc_source="card")
-
         promo_nudge = ""
         if promo["is_open"]:
             promo_nudge = (
@@ -124,7 +115,6 @@ async def _open_card_flow(message: Message, state: FSMContext, user_id: int) -> 
                 "با تکمیل احراز هویت و ثبت سفارش، جایگاه شما برای دریافت <b>بونس ۱۰۰ دلاری رایگان</b> ثبت می‌شود "
                 f"<i>(ظرفیت باقی‌مانده: {promo['remaining']:,} کارت)</i>.\n\n"
             )
-
         await message.answer(
             "<b>احراز هویت برای دریافت کارت دات‌وان پی</b>\n\n"
             f"{promo_nudge}"
@@ -175,93 +165,104 @@ async def cb_card_order(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
         return
 
-    wallet = config.wallet_bep20
-    if not wallet:
-        await callback.answer("آدرس کیف پول BSC (BEP20) هنوز تنظیم نشده است.", show_alert=True)
-        return
-
-    promo = await db.get_promo_status()
-    await state.set_state(CardPaymentStates.waiting_tx_hash)
     await callback.answer()
+    balance_micro = await db.get_user_usd_balance_micro(callback.from_user.id)
+    min_micro = config.required_usdt_micro
+    promo = await db.get_promo_status()
 
     rank_notice = ""
     if user["card_status"] != "paid" and promo["is_open"]:
         rank_notice = (
             f"🔥 <b>جایگاه آماده ثبت برای شما: نفر {promo['next_rank']:,} از {promo['total']:,}</b>\n"
-            f"با تکمیل واریز و ارسال کد تراکنش، این جایگاه و <b>بونس ۱۰۰ دلاری</b> به نام شما قطعی می‌شود "
-            f"<i>(ظرفیت باقی‌مانده: {promo['remaining']:,} کارت)</i>.\n\n"
+            f"با تکمیل پرداخت از موجودی، این جایگاه و <b>بونس ۱۰۰ دلاری</b> به نام شما قطعی می‌شود.\n\n"
         )
 
-    text = (
-        f"<b>🌐 اطلاعات واریز تتر (USDT) — شبکه {NETWORK_DISPLAY}</b>\n\n"
-        f"{rank_notice}"
-        f"• <b>حداقل مبلغ واریز:</b> <code>{config.required_usdt}</code> USDT <i>(امکان واریز مبالغ بالاتر وجود دارد)</i>\n"
-        f"• <b>شبکه انتقال (الزامی):</b> <code>{NETWORK_DISPLAY}</code>\n"
-        "• <b>آدرس کیف پول (برای کپی لمس کنید):</b>\n"
-        f"<code>{esc(wallet)}</code>\n\n"
-        f"🎁 <b>سود ویژه {config.bonus_rate_percent}٪:</b> با واریز مبالغ بالاتر از مبلغ پایه، سود ۹٪ در پنل کاربری شما ثبت می‌شود "
-        "<i>(برای مثال در خرید ۱٬۰۰۰ دلاری، ۹۰ دلار سود می‌کنید)</i>.\n\n"
-        "⚠️ <b>نکات مهم قبل از واریز:</b>\n"
-        f"۱) انتقال را <b>فقط روی شبکه {NETWORK_DISPLAY}</b> انجام دهید و کارمزد برداشت صرافی را جداگانه در نظر بگیرید.\n"
-        "۲) پس از تکمیل واریز، <b>کد پیگیری تراکنش (TXID / Hash)</b> یا لینک BscScan را همین‌جا ارسال کنید تا سیستم به‌صورت خودکار آن را تایید کند."
-    )
+    if balance_micro < min_micro:
+        shortfall = min_micro - balance_micro
+        text = (
+            "<b>💳 پرداخت سفارش کارت دات‌وان پی</b>\n\n"
+            f"{rank_notice}"
+            f"• <b>حداقل مبلغ مورد نیاز:</b> <b>${format_usd_micro(min_micro)}</b>\n"
+            f"• <b>موجودی فعلی کیف پول شما:</b> <b>${format_usd_micro(balance_micro)}</b>\n"
+            f"• <b>کسری موجودی:</b> <b>${format_usd_micro(shortfall)}</b>\n\n"
+            "برای شارژ سریع و خودکار کیف پول خود با <b>USDT (BEP20)</b> یا <b>BNB</b> (با آدرس اختصاصی و بدون نیاز به ارسال TXID)، "
+            "دکمه زیر را لمس کنید:"
+        )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="💰 شارژ کیف پول (USDT / BNB)", callback_data="dep:open")],
+                [InlineKeyboardButton(text="🔙 بازگشت به توضیحات کارت", callback_data="card_back")],
+            ]
+        )
+    else:
+        eligible_all, bonus_all = calculate_bonus_micro(balance_micro)
+        bonus_preview = (
+            f"\n🎁 <b>سود ۹٪ با خرید کل موجودی:</b> <b>+${format_usd_micro(bonus_all)}</b> "
+            f"<i>(محاسبه‌شده روی ${format_usd_micro(eligible_all)})</i>"
+            if bonus_all > 0
+            else ""
+        )
+        text = (
+            "<b>💳 تایید نهایی سفارش کارت دات‌وان پی</b>\n\n"
+            f"{rank_notice}"
+            f"• <b>موجودی آماده خرید شما:</b> <b>${format_usd_micro(balance_micro)}</b>"
+            f"{bonus_preview}\n\n"
+            "مبلغ مورد نظر برای شارژ کارت دات‌وان پی را انتخاب کنید:"
+        )
+        rows = [
+            [
+                InlineKeyboardButton(
+                    text=f"✅ پرداخت با کل موجودی (${format_usd_micro(balance_micro)})",
+                    callback_data="card_pay:all",
+                )
+            ]
+        ]
+        if balance_micro > min_micro:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"💵 پرداخت فقط مبلغ پایه (${format_usd_micro(min_micro)})",
+                        callback_data="card_pay:base",
+                    )
+                ]
+            )
+        rows.append([InlineKeyboardButton(text="💰 افزایش موجودی بیشتر", callback_data="dep:open")])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="card_back")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows)
+
     if isinstance(callback.message, Message):
-        await _safe_edit(callback.message, text, reply_markup=payment_wait_kb())
+        await _safe_edit(callback.message, text, reply_markup=kb)
 
 
-@router.callback_query(F.data == "card_cancel")
-async def cb_card_cancel(callback: CallbackQuery, state: FSMContext) -> None:
-    await state.clear()
-    await callback.answer("فرآیند پرداخت لغو شد.")
-    if isinstance(callback.message, Message):
-        await _safe_edit(
-            callback.message,
-            "فرآیند پرداخت لغو شد. هر زمان مایل بودید مجدداً از منوی پایین اقدام کنید.",
-        )
-
-
-@router.message(CardPaymentStates.waiting_tx_hash, ~F.text.in_(MAIN_MENU_BUTTONS))
-async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None:
-    if not message.text:
-        await message.answer("لطفاً شناسه تراکنش (TXID) را به صورت متن ارسال کنید.")
+@router.callback_query(F.data.in_({"card_pay:all", "card_pay:base"}))
+async def cb_card_pay_from_balance(callback: CallbackQuery, bot: Bot) -> None:
+    user_id = callback.from_user.id
+    user = await db.get_user(user_id)
+    if not user:
+        await callback.answer("ابتدا باید احراز هویت خود را تکمیل کنید.", show_alert=True)
         return
 
-    tx_hash = extract_tx_hash(message.text, "BEP20")
-    if not tx_hash:
-        await message.answer(
-            f"فرمت کد تراکنش (TXID) برای شبکه <b>{NETWORK_DISPLAY}</b> معتبر نیست.\n"
-            "لطفاً هش ۶۴ کاراکتری (شروع‌شونده با <code>0x</code>) یا لینک BscScan را ارسال کنید."
-        )
+    balance_micro = await db.get_user_usd_balance_micro(user_id)
+    min_micro = config.required_usdt_micro
+    spend_micro = min_micro if callback.data == "card_pay:base" else balance_micro
+
+    if spend_micro < min_micro or balance_micro < spend_micro:
+        await callback.answer("موجودی کیف پول شما کافی نیست؛ لطفاً ابتدا کیف پول را شارژ کنید.", show_alert=True)
         return
 
-    if await db.is_tx_used(tx_hash):
-        await message.answer("این تراکنش قبلاً در سیستم ثبت و استفاده شده است.")
-        return
-
-    status_msg = await message.answer(f"⏳ در حال استعلام خودکار تراکنش از شبکه {NETWORK_DISPLAY}...")
-    result = await verify_bsc_usdt_transaction(tx_hash)
-
-    if not result.ok:
-        await _safe_edit(status_msg, f"❌ {esc(result.message)}")
-        return
-
-    eligible_base, bonus_usdt = calculate_bonus(result.amount)
-
-    payment_info = await db.record_verified_payment(
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        tx_hash=tx_hash,
-        network=NETWORK_DISPLAY,
-        amount_usdt=float(result.amount),
-        bonus_usdt=float(bonus_usdt),
+    eligible_micro, bonus_micro = calculate_bonus_micro(spend_micro)
+    res = await db.purchase_card_from_balance(
+        user_id=user_id,
+        username=callback.from_user.username,
+        spend_usd_micro=spend_micro,
+        bonus_usd_micro=bonus_micro,
     )
-    if not payment_info:
-        await _safe_edit(status_msg, "این تراکنش قبلاً ثبت شده یا اطلاعات احراز هویت یافت نشد.")
+    if not res["ok"]:
+        await callback.answer("موجودی کافی نبود یا خطایی رخ داد. دوباره بررسی کنید.", show_alert=True)
         return
 
-    await state.clear()
-    user = await db.get_user(message.from_user.id)
-    promo_rank = payment_info["promo_rank"]
+    await callback.answer("سفارش کارت با موفقیت ثبت شد!")
+    promo_rank = res["promo_rank"]
 
     promo_confirm_line = ""
     if promo_rank <= config.promo_total_slots:
@@ -271,89 +272,69 @@ async def process_tx_hash(message: Message, state: FSMContext, bot: Bot) -> None
         )
 
     bonus_line = ""
-    if bonus_usdt > 0:
+    if bonus_micro > 0:
         bonus_line = (
-            f"🎁 <b>سود ۹٪ ثبت‌شده در پنل:</b> <b>{bonus_usdt:.2f} USDT</b> "
-            f"<i>(محاسبه‌شده روی {eligible_base:.2f} دلار)</i>\n"
+            f"🎁 <b>سود ۹٪ ثبت‌شده در پنل:</b> <b>${format_usd_micro(bonus_micro)}</b> "
+            f"<i>(محاسبه‌شده روی ${format_usd_micro(eligible_micro)})</i>\n"
         )
 
-    await _safe_edit(
-        status_msg,
-        "✅ <b>تراکنش شما با موفقیت تایید شد!</b>\n\n"
-        f"• <b>شبکه:</b> {NETWORK_DISPLAY}\n"
-        f"• <b>مبلغ تاییدشده:</b> <code>{result.amount:.2f}</code> USDT\n"
-        f"• <b>کد تراکنش:</b> <code>{esc(tx_hash)}</code>\n\n"
-        f"{promo_confirm_line}"
-        f"💎 <b>موجودی دوتو (DOTO) معادل {result.amount:.2f} تتر</b> بلافاصله در حساب کاربری و کارت شما شارژ شد.\n"
-        f"{bonus_line}"
-        "جزئیات کامل دارایی شما در بخش <b>«👤 حساب کاربری و دارایی»</b> قابل مشاهده است.\n\n"
-        "📞 <b>کارشناسان ما طی ۴۸ ساعت آینده جهت هماهنگی صدور و ارسال کارت دات‌وان پی با شما ارتباط خواهند گرفت.</b>",
+    if isinstance(callback.message, Message):
+        await _safe_edit(
+            callback.message,
+            "✅ <b>سفارش کارت دات‌وان پی شما با موفقیت تایید و ثبت شد!</b>\n\n"
+            f"• <b>کد سفارش:</b> <code>{esc(res['order_ref'])}</code>\n"
+            f"• <b>مبلغ پرداخت‌شده:</b> <code>${format_usd_micro(spend_micro)}</code>\n"
+            f"• <b>باقیمانده کیف پول دلاری:</b> <code>${format_usd_micro(res['new_balance_micro'])}</code>\n\n"
+            f"{promo_confirm_line}"
+            f"💎 <b>موجودی دوتو (DOTO) معادل ${format_usd_micro(spend_micro)}</b> بلافاصله در حساب کاربری و کارت شما شارژ شد.\n"
+            f"{bonus_line}"
+            "جزئیات کامل دارایی شما در بخش <b>«👤 حساب کاربری و دارایی»</b> قابل مشاهده است.\n\n"
+            "📞 <b>کارشناسان ما طی ۴۸ ساعت آینده جهت هماهنگی صدور و ارسال کارت دات‌وان پی با شما ارتباط خواهند گرفت.</b>",
+        )
+
+    username_str = f"@{esc(callback.from_user.username)}" if callback.from_user.username else "ندارد"
+    direct_chat_link = f'<a href="tg://user?id={user_id}">پیام مستقیم به خریدار</a>'
+    rank_label = (
+        f"نفر {promo_rank:,} از {config.promo_total_slots:,} (شامل بونس ۱۰۰ دلاری)"
+        if promo_rank <= config.promo_total_slots
+        else f"نفر {promo_rank:,} (خارج از ظرفیت ۱۰٬۰۰۰ نفر)"
+    )
+    buyer_log = (
+        "💰 <b>خریدار تاییدشده — کارت دات‌وان پی</b>\n"
+        f"#خریدار_کارت  #کاربر_{user_id}\n"
+        "──────────────\n"
+        "<b>📊 خلاصه مالی خریدار:</b>\n"
+        f"• <b>کد سفارش:</b> <code>{esc(res['order_ref'])}</code>\n"
+        f"• <b>مبلغ این خرید:</b> <code>${format_usd_micro(spend_micro)}</code>\n"
+        f"• <b>سود ۹٪ این خرید:</b> <code>${format_usd_micro(bonus_micro)}</code>\n"
+        f"• <b>مجموع کل خریدهای این شخص:</b> <code>${res['total_spent']:.2f}</code> ({res['tx_count']} سفارش)\n"
+        f"• <b>جایگاه طرح هدیه:</b> {rank_label}\n"
+        "──────────────\n"
+        "<b>👤 مشخصات و راه ارتباطی خریدار:</b>\n"
+        f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
+        f"• <b>آیدی تلگرام:</b> {username_str} | {direct_chat_link}\n"
+        f"• <b>آیدی عددی:</b> <code>{user_id}</code>\n"
+        f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
+        f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
+        f"• <b>آدرس منزل:</b> {esc(user['address'])}\n"
+        f"• <b>کد پستی:</b> {esc(user['postal_code']) or 'ثبت نشده'}"
     )
 
-    if user:
-        username_str = f"@{esc(user['username'])}" if user.get("username") else "ندارد"
-        direct_chat_link = f'<a href="tg://user?id={user["user_id"]}">پیام مستقیم به خریدار</a>'
-        rank_label = (
-            f"نفر {promo_rank:,} از {config.promo_total_slots:,} (شامل بونس ۱۰۰ دلاری)"
-            if promo_rank <= config.promo_total_slots
-            else f"نفر {promo_rank:,} (خارج از ظرفیت ۱۰٬۰۰۰ نفر)"
-        )
-        bonus_log_line = (
-            f"• <b>سود ۹٪ این خرید:</b> <code>{bonus_usdt:.2f}</code> USDT (روی {eligible_base:.2f} USDT)\n"
-            if bonus_usdt > 0
-            else "• <b>سود ۹٪ این خرید:</b> <code>0.00</code> USDT\n"
-        )
+    sent = False
+    if config.buyers_channel_id:
+        try:
+            await bot.send_message(
+                config.buyers_channel_id,
+                buyer_log,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
+            sent = True
+        except Exception as exc:
+            logger.error("ارسال گزارش خرید کارت به کانال خریداران ناموفق بود: %s", exc)
 
-        buyer_log = (
-            "💰 <b>خریدار تاییدشده — کارت دات‌وان پی</b>\n"
-            f"#خریدار_کارت  #کاربر_{user['user_id']}\n"
-            "──────────────\n"
-            "<b>📊 خلاصه مالی خریدار:</b>\n"
-            f"• <b>مبلغ این خرید:</b> <code>{result.amount:.2f}</code> USDT\n"
-            f"{bonus_log_line}"
-            f"• <b>مجموع کل خریدهای این شخص:</b> <code>{payment_info['total_spent']:.2f}</code> USDT "
-            f"({payment_info['tx_count']} تراکنش)\n"
-            f"• <b>مجموع کل سود ۹٪ پنل:</b> <code>{payment_info['total_bonus']:.2f}</code> USDT\n"
-            f"• <b>جایگاه طرح هدیه:</b> {rank_label}\n"
-            "──────────────\n"
-            "<b>👤 مشخصات و راه ارتباطی خریدار:</b>\n"
-            f"• <b>نام و نام خانوادگی:</b> {esc(user['full_name'])}\n"
-            f"• <b>آیدی تلگرام:</b> {username_str} | {direct_chat_link}\n"
-            f"• <b>آیدی عددی:</b> <code>{user['user_id']}</code>\n"
-            f"• <b>شماره همراه:</b> <code>{esc(user['phone'])}</code>\n"
-            f"• <b>کد ملی:</b> <code>{esc(user['national_id'])}</code>\n"
-            f"• <b>آدرس منزل:</b> {esc(user['address'])}\n"
-            f"• <b>کد پستی:</b> {esc(user['postal_code']) or 'ثبت نشده'}\n"
-            "──────────────\n"
-            "<b>🔗 جزئیات تراکنش:</b>\n"
-            f"• <b>شبکه:</b> {NETWORK_DISPLAY}\n"
-            f"• <b>TXID:</b> <code>{esc(tx_hash)}</code>\n"
-            f'• <a href="https://bscscan.com/tx/{esc(tx_hash)}">مشاهده در BscScan</a>'
-        )
-
-        sent_to_buyers_channel = False
-        if config.buyers_channel_id:
+    if not sent:
+        for admin_id in config.admin_ids:
             try:
-                await bot.send_message(
-                    config.buyers_channel_id,
-                    buyer_log,
-                    link_preview_options=LinkPreviewOptions(is_disabled=True),
-                )
-                sent_to_buyers_channel = True
-            except Exception as exc:
-                logger.error(
-                    "ارسال گزارش به کانال خریداران (%s) ناموفق بود: %s",
-                    config.buyers_channel_id,
-                    exc,
-                )
-
-        if not sent_to_buyers_channel:
-            for admin_id in config.admin_ids:
-                try:
-                    await bot.send_message(
-                        admin_id,
-                        buyer_log,
-                        link_preview_options=LinkPreviewOptions(is_disabled=True),
-                    )
-                except Exception as exc:
-                    logger.warning("ارسال گزارش خرید به ادمین %s ناموفق بود: %s", admin_id, exc)
+                await bot.send_message(admin_id, buyer_log, link_preview_options=LinkPreviewOptions(is_disabled=True))
+            except Exception:
+                pass
