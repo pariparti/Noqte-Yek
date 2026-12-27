@@ -254,6 +254,10 @@ class DepositScanner:
         self.usdt_contract = Web3.to_checksum_address(usdt_contract)
         self.is_testnet = is_testnet
         self._internal_supported = True
+        self._last_effective_to: dict[str, int] = {}
+
+    def get_last_effective_to(self, user_address: str, fallback: int) -> int:
+        return self._last_effective_to.get(user_address.lower(), fallback)
 
     async def scan_incoming(
         self,
@@ -262,8 +266,10 @@ class DepositScanner:
         to_block: int,
     ) -> list[RawTransferCandidate]:
         if to_block < from_block:
+            self._last_effective_to[user_address.lower()] = to_block
             return []
         if self.is_testnet:
+            self._last_effective_to[user_address.lower()] = to_block
             return await self._scan_testnet(user_address, from_block, to_block)
         return await self._scan_mainnet(user_address, from_block, to_block)
 
@@ -274,6 +280,13 @@ class DepositScanner:
         to_block: int,
     ) -> list[RawTransferCandidate]:
         categories = ["external", "internal", "20"] if self._internal_supported else ["external", "20"]
+        backoffs = (10, 25, 60, 150, 300)
+        backoff_idx = 0
+        effective_to = max(0, to_block - backoffs[backoff_idx])
+        if effective_to < from_block:
+            self._last_effective_to[user_address.lower()] = effective_to
+            return []
+
         results: list[RawTransferCandidate] = []
         page_key: str | None = None
         seen_pages = 0
@@ -284,19 +297,47 @@ class DepositScanner:
                 data = await self.client.nr_get_asset_transfers(
                     to_address=user_address,
                     from_block=from_block,
-                    to_block=to_block,
+                    to_block=effective_to,
                     categories=categories,
                     page_key=page_key,
                 )
             except NodeRealError as exc:
+                err_msg = str(exc).lower()
+                is_not_reached = (
+                    "not reached" in err_msg
+                    or "blocknum" in err_msg
+                    or "block not found" in err_msg
+                    or "future block" in err_msg
+                )
+                if is_not_reached:
+                    backoff_idx += 1
+                    if backoff_idx < len(backoffs):
+                        effective_to = max(0, to_block - backoffs[backoff_idx])
+                        if effective_to < from_block:
+                            self._last_effective_to[user_address.lower()] = effective_to
+                            return []
+                        logger.info(
+                            "NodeReal indexer behind block %s; retrying with toBlock=%s (lag=%s)",
+                            to_block,
+                            effective_to,
+                            backoffs[backoff_idx],
+                        )
+                        page_key = None
+                        results.clear()
+                        seen_pages = 0
+                        continue
+                    raise
                 if self._internal_supported and "internal" in categories and not exc.retryable:
-                    logger.warning("دسته internal در این پلن NodeReal در دسترس نیست؛ تغییر به external + 20: %s", exc)
+                    logger.warning("Category internal unavailable on this NodeReal plan; falling back to external + 20: %s", exc)
                     self._internal_supported = False
                     categories = ["external", "20"]
                     page_key = None
                     results.clear()
+                    seen_pages = 0
                     continue
                 raise
+
+            self._last_effective_to[user_address.lower()] = effective_to
 
             for item in data.get("transfers") or []:
                 tx_hash = item.get("hash")
@@ -309,8 +350,10 @@ class DepositScanner:
                 raw_contract = item.get("rawContract") if isinstance(item.get("rawContract"), dict) else {}
                 contract_addr = raw_contract.get("address") or item.get("contractAddress")
                 raw_val = raw_contract.get("value")
+                if raw_val is None and isinstance(item.get("value"), str) and item.get("value", "").startswith("0x"):
+                    raw_val = item.get("value")
                 amount_wei = _hex_to_int(raw_val) if raw_val is not None else None
-                unique_id = str(item.get("uniqueId") or "") or None
+                unique_id = str(item.get("uniqueId") or item.get("id") or "") or None
                 log_idx_raw = item.get("logIndex")
                 log_index = _hex_to_int(log_idx_raw) if log_idx_raw is not None else None
 

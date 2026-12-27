@@ -125,8 +125,13 @@ class DepositProcessor:
             from_block = latest_block - 100
 
         candidates = await self.scanner.scan_incoming(user_addr, from_block, latest_block)
+        effective_to = (
+            self.scanner.get_last_effective_to(user_addr, latest_block)
+            if hasattr(self.scanner, "get_last_effective_to")
+            else latest_block
+        )
         if not candidates:
-            safe_head = max(from_block, latest_block - self.cfg.min_confirmations)
+            safe_head = max(from_block, min(effective_to, latest_block - self.cfg.min_confirmations))
             await self.db.update_wallet_scanned_block(user_id, safe_head)
             return ProcessPaymentResult(
                 state="not_found",
