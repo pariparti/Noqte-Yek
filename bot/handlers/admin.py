@@ -1,3 +1,4 @@
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -44,6 +45,7 @@ def _admin_panel_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="🧹 وضعیت تجمیع (Sweeps)", callback_data="adm:sweeps"),
                 InlineKeyboardButton(text="🔁 تلاش مجدد ناموفق‌ها", callback_data="adm:retry_sweeps"),
             ],
+            [InlineKeyboardButton(text="💳 مدیریت موجودی کاربر", callback_data="adm:bal_help")],
             [InlineKeyboardButton(text="🔄 بروزرسانی آمار", callback_data="adm:home")],
         ]
     )
@@ -321,3 +323,128 @@ async def cb_broadcast_send(callback: CallbackQuery, bot: Bot) -> None:
         except Exception:
             pass
     await bot.send_message(callback.from_user.id, report)
+
+
+def _is_admin_user(user_id: int | None) -> bool:
+    return bool(user_id and user_id in config.admin_ids)
+
+
+def _parse_usd_to_micro(raw: str) -> int | None:
+    try:
+        val = Decimal(raw.strip().replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return None
+    if not val.is_finite():
+        return None
+    return int((val * Decimal("1000000")).quantize(Decimal("1")))
+
+
+@router.callback_query(F.data == "adm:bal_help")
+async def cb_adm_bal_help(callback: CallbackQuery) -> None:
+    if not _is_admin_user(callback.from_user.id if callback.from_user else None):
+        await callback.answer("دسترسی غیرمجاز", show_alert=True)
+        return
+    text = (
+        "💳 <b>مدیریت موجودی دلاری کاربران (بی‌صدا)</b>\n\n"
+        "برای مشاهده یا تغییر موجودی، یکی از دستورهای زیر را بفرستید "
+        "(آیدی عددی یا <code>@username</code> هر دو پشتیبانی می‌شود):\n\n"
+        "1️⃣ <b>مشاهده موجودی فعلی:</b>\n"
+        "<code>/bal 9272080490</code>\n\n"
+        "2️⃣ <b>افزایش یا کاهش موجودی:</b>\n"
+        "<code>/addbal 9272080490 25</code>\n"
+        "<code>/addbal 9272080490 -10</code>\n\n"
+        "3️⃣ <b>تنظیم دقیق موجودی روی یک عدد:</b>\n"
+        "<code>/setbal 9272080490 100</code>"
+    )
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="🔙 بازگشت به پنل ادمین", callback_data="adm:home")]]
+    )
+    try:
+        await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except TelegramBadRequest:
+        pass
+    await callback.answer()
+
+
+@router.message(Command("bal"))
+async def cmd_admin_get_balance(message: Message) -> None:
+    if not _is_admin_user(message.from_user.id if message.from_user else None):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer("فرمت صحیح: <code>/bal آیدی_یا_یوزرنیم</code>", parse_mode="HTML")
+        return
+    user = await db.admin_find_user(parts[1])
+    if not user:
+        await message.answer("❌ کاربری با این آیدی یا یوزرنیم در دیتابیس یافت نشد.")
+        return
+    uname = f"@{esc(user['username'])}" if user.get("username") else "—"
+    bal_str = format_usd_micro(int(user["usd_balance_micro"] or 0))
+    await message.answer(
+        f"👤 <b>{esc(user['full_name'])}</b> ({uname})\n"
+        f"🆔 <code>{user['user_id']}</code>\n"
+        f"💰 موجودی فعلی: <b>${bal_str}</b>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("addbal"))
+async def cmd_admin_add_balance(message: Message) -> None:
+    if not _is_admin_user(message.from_user.id if message.from_user else None):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer("فرمت صحیح: <code>/addbal آیدی_یا_یوزرنیم مبلغ_دلار</code>", parse_mode="HTML")
+        return
+    delta_micro = _parse_usd_to_micro(parts[2])
+    if delta_micro is None:
+        await message.answer("❌ مبلغ نامعتبر است. مثال: <code>25</code> یا <code>-5.5</code>", parse_mode="HTML")
+        return
+    user = await db.admin_find_user(parts[1])
+    if not user:
+        await message.answer("❌ کاربری با این آیدی یا یوزرنیم در دیتابیس یافت نشد.")
+        return
+    res = await db.admin_adjust_usd_balance(user["user_id"], delta_micro)
+    if not res:
+        await message.answer("❌ خطا در بروزرسانی موجودی.")
+        return
+    old_m, new_m = res
+    uname = f"@{esc(user['username'])}" if user.get("username") else "—"
+    await message.answer(
+        f"✅ <b>موجودی بروزرسانی شد (بی‌صدا)</b>\n"
+        f"👤 {esc(user['full_name'])} ({uname}) | <code>{user['user_id']}</code>\n"
+        f"📉 قبلی: <code>${format_usd_micro(old_m)}</code>\n"
+        f"📈 جدید: <b>${format_usd_micro(new_m)}</b>",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("setbal"))
+async def cmd_admin_set_balance(message: Message) -> None:
+    if not _is_admin_user(message.from_user.id if message.from_user else None):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer("فرمت صحیح: <code>/setbal آیدی_یا_یوزرنیم مبلغ_جدید</code>", parse_mode="HTML")
+        return
+    new_micro = _parse_usd_to_micro(parts[2])
+    if new_micro is None or new_micro < 0:
+        await message.answer("❌ مبلغ جدید باید عدد غیرمنفی باشد. مثال: <code>100</code>", parse_mode="HTML")
+        return
+    user = await db.admin_find_user(parts[1])
+    if not user:
+        await message.answer("❌ کاربری با این آیدی یا یوزرنیم در دیتابیس یافت نشد.")
+        return
+    res = await db.admin_set_usd_balance(user["user_id"], new_micro)
+    if not res:
+        await message.answer("❌ خطا در بروزرسانی موجودی.")
+        return
+    old_m, final_m = res
+    uname = f"@{esc(user['username'])}" if user.get("username") else "—"
+    await message.answer(
+        f"✅ <b>موجودی تنظیم شد (بی‌صدا)</b>\n"
+        f"👤 {esc(user['full_name'])} ({uname}) | <code>{user['user_id']}</code>\n"
+        f"📉 قبلی: <code>${format_usd_micro(old_m)}</code>\n"
+        f"🎯 جدید: <b>${format_usd_micro(final_m)}</b>",
+        parse_mode="HTML",
+    )

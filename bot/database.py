@@ -819,4 +819,63 @@ class Database:
         }
 
 
+
+    async def admin_find_user(self, identifier: str) -> dict | None:
+        raw = identifier.strip()
+        if not raw:
+            return None
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            if raw.lstrip("-").isdigit():
+                cur = await conn.execute(
+                    "SELECT user_id, username, full_name, usd_balance_micro FROM users WHERE user_id = ?",
+                    (int(raw),),
+                )
+            else:
+                uname = raw.lstrip("@").lower()
+                cur = await conn.execute(
+                    "SELECT user_id, username, full_name, usd_balance_micro FROM users WHERE LOWER(COALESCE(username, '')) = ? LIMIT 1",
+                    (uname,),
+                )
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+    async def admin_adjust_usd_balance(self, user_id: int, delta_micro: int) -> tuple[int, int] | None:
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT usd_balance_micro FROM users WHERE user_id = ?",
+                (int(user_id),),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return None
+            old_micro = int(row["usd_balance_micro"] or 0)
+            new_micro = max(0, old_micro + int(delta_micro))
+            await conn.execute(
+                "UPDATE users SET usd_balance_micro = ? WHERE user_id = ?",
+                (new_micro, int(user_id)),
+            )
+            await conn.commit()
+            return old_micro, new_micro
+
+    async def admin_set_usd_balance(self, user_id: int, new_micro: int) -> tuple[int, int] | None:
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            cur = await conn.execute(
+                "SELECT usd_balance_micro FROM users WHERE user_id = ?",
+                (int(user_id),),
+            )
+            row = await cur.fetchone()
+            if not row:
+                return None
+            old_micro = int(row["usd_balance_micro"] or 0)
+            clamped = max(0, int(new_micro))
+            await conn.execute(
+                "UPDATE users SET usd_balance_micro = ? WHERE user_id = ?",
+                (clamped, int(user_id)),
+            )
+            await conn.commit()
+            return old_micro, clamped
+
 db = Database(config.db_path)
