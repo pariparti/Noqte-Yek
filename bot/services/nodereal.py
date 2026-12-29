@@ -75,19 +75,31 @@ class NodeRealClient:
         base_backoff: float = 0.8,
         timeout_sec: float = 20.0,
     ) -> None:
-        self._api_key = api_key
+        raw_keys = [k.strip() for k in str(api_key).split(",") if k.strip()]
+        if not raw_keys:
+            raise ValueError("حداقل یک NODEREAL_API_KEY لازم است.")
+        self._api_keys: list[str] = raw_keys
+        self._rr_index = 0
+        self._api_key = raw_keys[0]
         self.network = network
-        self._rpc_url = f"https://{network}.nodereal.io/v1/{api_key}"
+        self._rpc_url = f"https://{network}.nodereal.io/v1/{raw_keys[0]}"
         self.max_retries = max_retries
         self.base_backoff = base_backoff
         self.timeout_sec = timeout_sec
         self._session: aiohttp.ClientSession | None = None
         self._req_id = 0
 
+    def _next_rpc_url(self) -> str:
+        key = self._api_keys[self._rr_index]
+        self._rr_index = (self._rr_index + 1) % len(self._api_keys)
+        return f"https://{self.network}.nodereal.io/v1/{key}"
+
     def _sanitize(self, text: str) -> str:
-        if self._api_key and self._api_key in text:
-            return text.replace(self._api_key, "***")
-        return text
+        sanitized = text
+        for key in self._api_keys:
+            if key and key in sanitized:
+                sanitized = sanitized.replace(key, "***")
+        return sanitized
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -108,7 +120,7 @@ class NodeRealClient:
         last_err: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                async with session.post(self._rpc_url, json=payload) as resp:
+                async with session.post(self._next_rpc_url(), json=payload) as resp:
                     if resp.status == 429 or resp.status >= 500:
                         retry_after = resp.headers.get("Retry-After")
                         delay = (

@@ -82,7 +82,8 @@ class Config:
 
     @property
     def rpc_url(self) -> str:
-        return f"https://{self.bsc_network}.nodereal.io/v1/{self.nodereal_api_key}"
+        first_key = self.nodereal_api_key.split(",")[0].strip()
+        return f"https://{self.bsc_network}.nodereal.io/v1/{first_key}"
 
     @property
     def chain_id(self) -> int:
@@ -166,7 +167,7 @@ def load_config(validate_blockchain: bool = False) -> Config:
         data_channel_id=_parse_chat_id(_env_str("DATA_CHANNEL_ID")),
         buyers_channel_id=_parse_chat_id(_env_str("BUYERS_CHANNEL_ID") or _env_str("ORDERS_CHANNEL_ID")),
         support_username=_env_str("SUPPORT_USERNAME", "@DotOneSupport"),
-        nodereal_api_key=_env_str("NODEREAL_API_KEY"),
+        nodereal_api_key=_env_str("NODEREAL_API_KEYS") or _env_str("NODEREAL_API_KEY"),
         bsc_network=_env_str("BSC_NETWORK", "bsc-mainnet"),
         hd_seed=_env_str("HD_SEED"),
         master_wallet_address=master_addr,
