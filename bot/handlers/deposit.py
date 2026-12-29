@@ -57,7 +57,7 @@ def _deposit_kb(address: str) -> InlineKeyboardMarkup:
     else:
         rows.append([InlineKeyboardButton(text="📋 دریافت آدرس برای کپی", callback_data="dep:copy")])
 
-    rows.append([InlineKeyboardButton(text="🔄 بررسی و ثبت پرداخت (Process Payment)", callback_data="dep:process")])
+    rows.append([InlineKeyboardButton(text="پرداخت کردم✅", callback_data="dep:process")])
     rows.append([InlineKeyboardButton(text="📜 تاریخچه واریزی‌ها", callback_data="dep:history")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -88,7 +88,7 @@ def _build_deposit_caption(address: str, balance_micro: int, status_note: str = 
         "⚠️ <b>فقط USDT (BEP20) یا BNB روی شبکه BSC ارسال کنید.</b>\n"
         "<i>Only send USDT (BEP20) or BNB on BSC.</i>\n"
         "• واریز BNB به نرخ لحظه‌ای معادل دلاری ثبت می‌شود.\n"
-        "• پس از واریز دکمه <b>«بررسی و ثبت پرداخت»</b> را بزنید."
+        "• پس از واریز دکمه <b>«پرداخت کردم✅»</b> را بزنید."
         f"{note_block}"
     )
 
