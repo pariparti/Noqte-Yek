@@ -71,7 +71,7 @@ def postal_code_kb() -> ReplyKeyboardMarkup:
 def confirm_registration_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="✅ تایید و ثبت نهایی", callback_data="reg_confirm")],
+            [InlineKeyboardButton(text="✅ تایید و ثبت نهایی", callback_data="reg_confirm", style="success")],
             [InlineKeyboardButton(text="✏️ ویرایش مجدد اطلاعات", callback_data="reg_restart")],
         ]
     )
